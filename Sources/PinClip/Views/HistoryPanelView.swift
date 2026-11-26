@@ -214,6 +214,10 @@ struct HistoryPanelView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .frame(width: 190)
+            // NSSegmentedControl 的 SwiftUI 桥接在 selection 被程序化修改时不刷新分段高亮
+            // （每次唤起面板 resetForShow 会把 filter 重置回 .all，高亮却停在旧 tab）；
+            // .id 按 filter 强制重建控件，保证高亮永远跟随真实选中态
+            .id(vm.filter)
         }
         .padding(.horizontal, 12)
         .frame(height: 44)
@@ -271,11 +275,15 @@ struct HistoryPanelView: View {
                     LazyVStack(alignment: .leading, spacing: 2) {
                         Color.clear.frame(height: 0).id("list-top")
                         ForEach(listRows) { row in
-                            if let header = row.header {
-                                SectionHeader(title: header)
-                            } else if let item = row.item {
-                                CompactRow(vm: vm, appState: appState, actions: actions, item: item)
+                            Group {
+                                if let header = row.header {
+                                    SectionHeader(title: header)
+                                } else if let item = row.item {
+                                    CompactRow(vm: vm, appState: appState, actions: actions, item: item)
+                                }
                             }
+                            // scrollTo 只认显式 .id（ForEach 的 Identifiable 身份对 ScrollViewReader 不可见）
+                            .id(row.id)
                         }
                         if vm.hasMore {
                             HStack {
@@ -298,9 +306,12 @@ struct HistoryPanelView: View {
                     proxy.scrollTo("list-top", anchor: .top)
                 }
                 .onChange(of: vm.selectedID) { _, newID in
-                    // 键盘 ↑↓ 导航时保持选中行可见
+                    // 键盘 ↑↓ 导航时保持选中行可见：行视图的显式 id 是 "p-/i-" 前缀字符串，
+                    // 直接传 Int64 的 selectedID 匹配不到任何行（此前列表不滚动的根因）；
+                    // 不带 anchor = 最小滚动，仅当选中行不在可视区时才移动（对齐原生 List 行为）
                     guard let id = newID else { return }
-                    proxy.scrollTo(id, anchor: .center)
+                    let rowID = vm.pinned.contains(where: { $0.id == id }) ? "p-\(id)" : "i-\(id)"
+                    proxy.scrollTo(rowID)
                 }
             }
         }
@@ -341,11 +352,63 @@ struct HistoryPanelView: View {
             Text("⌘⏎ 复制").keyStyle()
             Text("⌫ 删除").keyStyle()
             Spacer()
+            androidStatusChip
             Text("⌘1-9 置顶粘贴").keyStyle()
         }
         .padding(.horizontal, 12)
         .frame(height: 28)
         .background(Theme.card2)
+    }
+
+    // MARK: Android 连接 + 同步状态（底栏常驻；颜色语义与设置页 Android 卡片一致）
+
+    private var androidChipColor: Color {
+        switch appState.androidSync?.connectionState {
+        case .connected: return Theme.green
+        case .connecting: return Theme.amber
+        case .error: return Theme.red
+        default: return Theme.faint
+        }
+    }
+
+    private var androidChipText: String {
+        let sync = appState.androidSync
+        switch sync?.connectionState {
+        case .connected:
+            let mode = appState.settings.androidSyncEnabled ? "同步开" : "同步关"
+            return "Android · \(sync?.deviceName ?? "") · \(mode)"
+        case .connecting: return "Android 接入中…"
+        case .error: return "Android 连接失败"
+        default: return "Android 未接入"
+        }
+    }
+
+    private var androidChipHelp: String {
+        let sync = appState.androidSync
+        switch sync?.connectionState {
+        case .connected:
+            return appState.settings.androidSyncEnabled
+                ? "Mac ⇄ 手机剪贴板文本自动同步中（设置 → 通用 可关闭）"
+                : "已连接但同步未开启（设置 → 通用 → Android 设备同步）"
+        case .error:
+            return sync?.lastError ?? "设备连接丢失，可到 设置 → 通用 重新接入"
+        case .connecting:
+            return "正在通过 ADB 接入设备"
+        default:
+            return "USB/无线调试连接 Android 后，到 设置 → 通用 接入即可双向同步剪贴板"
+        }
+    }
+
+    private var androidStatusChip: some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(androidChipColor)
+                .frame(width: 6, height: 6)
+            Text(androidChipText)
+                .font(.system(size: 10.5).monospacedDigit())
+                .foregroundStyle(Theme.muted)
+        }
+        .help(androidChipHelp)
     }
 
     // MARK: 右键菜单
