@@ -61,26 +61,31 @@ enum Theme {
     /// 弹层毛玻璃基底（94% 亮 / 96% 暗）
     static let popTint = magAlpha(0.94, 0.96, base: "#ffffff", darkHex: "#26262b")
 
-    // MARK: - 玻璃表面（Liquid Glass 设计语言）
+    // MARK: - 玻璃表面（原生毛玻璃 + 克制半透明层级）
 
-    /// 玻璃窗底的轻染色：亮色微提亮、暗色略压暗，保证桌面内容透上来的同时文字可读
-    static let glassVeil = magAlpha(0.10, 0.28, base: "#ffffff", darkHex: "#0a0a0f")
+    /// 面板窗底染色：配合 NSVisualEffectView 模糊，保留适度通透感同时保持文字高可读性
+    static let glassVeil = magAlpha(0.42, 0.48, base: "#f6f6fa", darkHex: "#15151a")
     /// 内容卡片（设置卡片 / 文件行 / 引导卡）
-    static let glassCardTint = magAlpha(0.32, 0.34, base: "#ffffff", darkHex: "#1b1b21")
-    /// 控件胶囊（搜索框 / 按钮 / 键帽）
-    static let glassChipTint = magAlpha(0.48, 0.46, base: "#ffffff", darkHex: "#26262e")
-    /// 列表行悬停 / 选中（半透明叠色，不遮住后方玻璃）
-    static let glassHover = magAlpha(0.26, 0.14, base: "#ffffff", darkHex: "#ffffff")
-    static let glassSelected = magAlpha(0.78, 0.38, base: "#e9e8ff", darkHex: "#6c72b8")
-    /// 详情区/底栏的细微分层
-    static let glassPaneTint = magAlpha(0.18, 0.16, base: "#ffffff", darkHex: "#ffffff")
-    static let glassFooterTint = magAlpha(0.22, 0.16, base: "#ffffff", darkHex: "#000000")
-    static let glassSidebarTint = magAlpha(0.05, 0.07, base: "#000000", darkHex: "#ffffff")
+    static let glassCardTint = magAlpha(0.50, 0.055, base: "#ffffff", darkHex: "#ffffff")
+    /// 控件静默底色（搜索框 / 工具按钮 / 键帽 / 分段底槽）
+    static let glassChipTint = magAlpha(0.055, 0.08, base: "#000000", darkHex: "#ffffff")
+    static let controlFill = magAlpha(0.055, 0.075, base: "#000000", darkHex: "#ffffff")
+    static let controlHover = magAlpha(0.095, 0.13, base: "#000000", darkHex: "#ffffff")
+    static let controlBorder = magAlpha(0.08, 0.09, base: "#000000", darkHex: "#ffffff")
+    static let segActiveFill = magAlpha(0.92, 0.18, base: "#ffffff", darkHex: "#ffffff")
+    static let segActiveBorder = magAlpha(0.10, 0.12, base: "#000000", darkHex: "#ffffff")
+    /// 列表行悬停 / 选中（轻柔半透明叠色，与窗体融合）
+    static let glassHover = magAlpha(0.055, 0.07, base: "#000000", darkHex: "#ffffff")
+    static let glassSelected = magAlpha(0.14, 0.24, base: "#4f46e5", darkHex: "#7c84e8")
+    /// 详情区/底栏的细微分层（避免出现生硬色块断层）
+    static let glassPaneTint = magAlpha(0.28, 0.025, base: "#ffffff", darkHex: "#ffffff")
+    static let glassFooterTint = magAlpha(0.025, 0.14, base: "#000000", darkHex: "#000000")
+    static let glassSidebarTint = magAlpha(0.03, 0.10, base: "#000000", darkHex: "#000000")
     /// 玻璃发丝分隔线
-    static let glassLine = magAlpha(0.20, 0.14, base: "#18181b", darkHex: "#ffffff")
-    /// 边缘高光：上缘受光、下缘收暗，模拟玻璃厚度
-    static let glassEdgeTop = magAlpha(0.72, 0.30, base: "#ffffff", darkHex: "#ffffff")
-    static let glassEdgeBottom = magAlpha(0.10, 0.32, base: "#000000", darkHex: "#000000")
+    static let glassLine = magAlpha(0.09, 0.09, base: "#000000", darkHex: "#ffffff")
+    /// 边缘高光：克制的 0.6pt 细边
+    static let glassEdgeTop = magAlpha(0.65, 0.18, base: "#ffffff", darkHex: "#ffffff")
+    static let glassEdgeBottom = magAlpha(0.12, 0.07, base: "#000000", darkHex: "#ffffff")
     static let glassRim = LinearGradient(
         colors: [glassEdgeTop, glassEdgeBottom],
         startPoint: .topLeading,

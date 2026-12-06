@@ -99,6 +99,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // 静默检查更新（每天至多一次，可在设置关闭）
         UpdateChecker.autoCheckIfNeeded(appState: appState)
+
+        // 若已开启 Android 自动同步，启动时自动尝试接入已连接的 ADB 设备
+        if appState.settings.androidSyncEnabled {
+            Task { [weak androidSync] in
+                await androidSync?.connect()
+            }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

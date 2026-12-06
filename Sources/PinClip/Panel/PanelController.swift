@@ -207,7 +207,7 @@ struct PanelRootView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .glassSurface(in: RoundedRectangle(cornerRadius: 20, style: .continuous), tint: Theme.glassVeil)
+        .panelSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .tint(Theme.accent)
     }
 }

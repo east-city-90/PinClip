@@ -44,6 +44,9 @@ enum AdbService {
     }
 
     /// Helper jar 在宿主资源中的位置（release .app / swift run 两种布局 + 源码树兜底）
+    /// 注意：打包成 .app 时 make_app.sh 直接把 jar 放进 Contents/Resources/AndroidSync/，
+    /// 并没有打包 SwiftPM 的 PinClip_PinClip.bundle；绝不能无条件访问 Bundle.module，
+    /// 否则在 .app 内会直接触发 SwiftPM 自动生成的 fatalError 崩溃。
     static func helperJarURL() -> URL? {
         let rel = "AndroidSync/app-inspector-helper.jar"
         let fm = FileManager.default
@@ -52,16 +55,24 @@ enum AdbService {
             candidates.append(r.appendingPathComponent("Resources/" + rel))
             candidates.append(r.appendingPathComponent(rel))
         }
-        if let r = Bundle.module.resourceURL {
-            candidates.append(r.appendingPathComponent("Resources/" + rel))
-            candidates.append(r.appendingPathComponent(rel))
+        if let hit = candidates.first(where: { fm.fileExists(atPath: $0.path) }) {
+            return hit
+        }
+        // 仅当 SwiftPM 资源 bundle 真实存在（如 swift run 调试）时才访问 Bundle.module
+        if let r = Bundle.main.resourceURL,
+           fm.fileExists(atPath: r.appendingPathComponent("PinClip_PinClip.bundle").path),
+           let modRes = Bundle.module.resourceURL {
+            for url in [modRes.appendingPathComponent("Resources/" + rel),
+                        modRes.appendingPathComponent(rel)] where fm.fileExists(atPath: url.path) {
+                return url
+            }
         }
         // swift run 源码树兜底
-        candidates.append(URL(fileURLWithPath: #filePath)
+        let sourceFallback = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()      // Services
             .deletingLastPathComponent()      // PinClip
-            .appendingPathComponent("Resources/" + rel))
-        return candidates.first { fm.fileExists(atPath: $0.path) }
+            .appendingPathComponent("Resources/" + rel)
+        return fm.fileExists(atPath: sourceFallback.path) ? sourceFallback : nil
     }
 
     /// 异步执行 adb 命令（后台串行队列 + 超时看门狗），返回 stdout（出错/超时返回空串）

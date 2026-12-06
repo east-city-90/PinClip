@@ -52,17 +52,39 @@ struct SettingsView: View {
     var body: some View {
         HStack(spacing: 0) {
             sidebar
-                .frame(width: 158)
+                .frame(width: 162)
                 .background(Theme.glassSidebarTint)
-            Divider().overlay(Theme.glassLine)
-            content
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .ignoresSafeArea(.container, edges: .top)
+            Rectangle()
+                .fill(Theme.glassLine)
+                .frame(width: 0.5)
+                .ignoresSafeArea(.container, edges: .top)
+            VStack(spacing: 0) {
+                HStack {
+                    Text(vm.section.rawValue)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(Theme.fg)
+                    Spacer()
+                }
+                .padding(.horizontal, 20)
+                .frame(height: 38)
+                Rectangle()
+                    .fill(Theme.glassLine)
+                    .frame(height: 0.5)
+                content
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .ignoresSafeArea(.container, edges: .top)
         }
         .frame(width: 720, height: 520)
         .background {
-            VisualEffectBackground(material: .underWindowBackground,
-                                   blendingMode: .behindWindow,
-                                   state: .active)
+            ZStack {
+                VisualEffectBackground(material: .popover,
+                                       blendingMode: .behindWindow,
+                                       state: .active)
+                Theme.glassVeil
+            }
+            .ignoresSafeArea()
         }
         .tint(Theme.accent)
         .onAppear {
@@ -111,23 +133,23 @@ struct SettingsView: View {
                             .foregroundStyle(selected ? Theme.accent : Theme.ctlFg)
                         Text(s.rawValue)
                             .font(.system(size: 12, weight: selected ? .semibold : .regular))
-                            .foregroundStyle(selected ? Theme.accent : Theme.fg2)
+                            .foregroundStyle(selected ? Theme.fg : Theme.fg2)
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, 7)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(selected ? Theme.glassSelected : Color.clear)
                 )
                 .padding(.horizontal, 8)
             }
             Spacer()
         }
-        .padding(.top, 12)
+        .padding(.top, 42)
     }
 
     // MARK: 内容区（卡片分区）
@@ -154,7 +176,32 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 10) { inner() }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .glassCard(cornerRadius: 10)
+            .glassCard(cornerRadius: 10, showsShadow: false)
+    }
+
+    private func settingsButton(_ title: String,
+                                role: ButtonRole? = nil,
+                                prominent: Bool = false,
+                                disabled: Bool = false,
+                                action: @escaping () -> Void) -> some View {
+        let fg: Color = role == .destructive ? Theme.red : (prominent ? Theme.accent : Theme.fg2)
+        let fill: Color = role == .destructive
+            ? Theme.red.opacity(0.11)
+            : (prominent ? Theme.accent.opacity(0.16) : Theme.controlFill)
+        let border: Color = role == .destructive
+            ? Theme.red.opacity(0.22)
+            : (prominent ? Theme.accent.opacity(0.30) : Theme.controlBorder)
+        return Button(action: action) {
+            Text(title)
+                .font(.system(size: 11.5, weight: prominent ? .semibold : .medium))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(fg)
+        .quietChip(in: RoundedRectangle(cornerRadius: 6, style: .continuous), fill: fill, border: border)
+        .opacity(disabled ? 0.5 : 1)
+        .disabled(disabled)
     }
 
     // MARK: 通用
@@ -181,19 +228,16 @@ struct SettingsView: View {
                 HStack {
                     Text("外观")
                     Spacer()
-                    Picker("", selection: Binding(
-                        get: { appState.settings.appearance },
-                        set: { newValue in
-                            appState.updateSettings { $0.appearance = newValue }
-                            AppAppearance.apply(newValue)
-                        }
-                    )) {
-                        ForEach(AppAppearance.allCases) { a in
-                            Text(a.label).tag(a.rawValue)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 220)
+                    CapsuleSegmentedPicker(
+                        options: AppAppearance.allCases.map { ($0.rawValue, $0.label) },
+                        selection: Binding(
+                            get: { appState.settings.appearance },
+                            set: { newValue in
+                                appState.updateSettings { $0.appearance = newValue }
+                                AppAppearance.apply(newValue)
+                            }
+                        )
+                    )
                 }
             }
             card {
@@ -205,9 +249,8 @@ struct SettingsView: View {
                         .foregroundStyle(Theme.muted)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    Button("选择…") { chooseSaveDirectory() }
-                        .font(.system(size: 11))
-                    Button("打开") {
+                    settingsButton("选择…") { chooseSaveDirectory() }
+                    settingsButton("打开") {
                         let path = (appState.settings.saveDir as NSString).expandingTildeInPath
                         var isDir: ObjCBool = false
                         if FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue {
@@ -217,7 +260,6 @@ struct SettingsView: View {
                             NSWorkspace.shared.open(URL(fileURLWithPath: path))
                         }
                     }
-                    .font(.system(size: 11))
                 }
                 Toggle("截图默认带背景 + 阴影装饰（适合分享）", isOn: Binding(
                     get: { appState.settings.captureDecoration },
@@ -256,17 +298,22 @@ struct SettingsView: View {
                     ))
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12))
-                    Picker("位置", selection: Binding(
-                        get: { appState.settings.watermarkCorner },
-                        set: { newValue in appState.updateSettings { $0.watermarkCorner = newValue } }
-                    )) {
-                        Text("左上").tag("topLeft")
-                        Text("右上").tag("topRight")
-                        Text("左下").tag("bottomLeft")
-                        Text("右下").tag("bottomRight")
+                    HStack {
+                        Text("位置")
+                        Spacer()
+                        CapsuleSegmentedPicker(
+                            options: [
+                                ("topLeft", "左上"),
+                                ("topRight", "右上"),
+                                ("bottomLeft", "左下"),
+                                ("bottomRight", "右下"),
+                            ],
+                            selection: Binding(
+                                get: { appState.settings.watermarkCorner },
+                                set: { newValue in appState.updateSettings { $0.watermarkCorner = newValue } }
+                            )
+                        )
                     }
-                    .pickerStyle(.segmented)
-                    .frame(width: 220)
                     HStack {
                         Text("不透明度")
                         Slider(value: Binding(
@@ -317,7 +364,11 @@ struct SettingsView: View {
                     }
                 }
                 Spacer()
-                Button(appState.androidSync?.connectionState == .connected ? "断开" : "接入") {
+                settingsButton(
+                    appState.androidSync?.connectionState == .connected ? "断开" : "接入",
+                    prominent: appState.androidSync?.connectionState != .connected,
+                    disabled: appState.androidSync?.connectionState == .connecting
+                ) {
                     Task {
                         if appState.androidSync?.connectionState == .connected {
                             appState.androidSync?.disconnect()
@@ -326,12 +377,16 @@ struct SettingsView: View {
                         }
                     }
                 }
-                .buttonStyle(.bordered)
-                .disabled(appState.androidSync?.connectionState == .connecting)
             }
             Toggle("自动同步（仅文本：Mac → 手机；手机 → 历史）", isOn: Binding(
                 get: { appState.settings.androidSyncEnabled },
-                set: { newValue in appState.updateSettings { $0.androidSyncEnabled = newValue } }
+                set: { newValue in
+                    appState.updateSettings { $0.androidSyncEnabled = newValue }
+                    // 开启自动同步时顺带尝试接入设备，不必再手动点一次「接入」
+                    if newValue, appState.androidSync?.connectionState != .connected {
+                        Task { await appState.androidSync?.connect() }
+                    }
+                }
             ))
             Text("需 ADB 连接（USB 或无线调试）。Mac 复制的文本自动推送到手机剪贴板；手机复制的文本自动进入 PinClip 历史，不会覆盖 Mac 当前剪贴板。设备端复用 app-inspector device-helper（零安装）。")
                 .font(.system(size: 11))
@@ -379,17 +434,13 @@ struct SettingsView: View {
                                 .font(.system(size: 12, weight: .medium).monospaced())
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
-                                .glassChip(in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            Button("录制") { startRecording(action) }
-                                .font(.system(size: 11))
-                                .buttonStyle(.bordered)
+                                .quietChip(in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            settingsButton("录制") { startRecording(action) }
                         }
                     }
                     .padding(.vertical, 2)
                 }
-                Button("恢复默认快捷键") { appState.resetHotkeys() }
-                    .font(.system(size: 12))
-                    .buttonStyle(.bordered)
+                settingsButton("恢复默认快捷键") { appState.resetHotkeys() }
             }
         }
     }
@@ -442,12 +493,11 @@ struct SettingsView: View {
                 ))
             }
             card {
-                HStack(spacing: 12) {
-                    Button("仅清空图片", role: .destructive) { vm.pendingClearImages = true }
-                    Button("清空全部历史", role: .destructive) { vm.pendingClearAll = true }
-                    Button("打开历史媒体目录") { appState.openSaveFolder() }
+                HStack(spacing: 10) {
+                    settingsButton("仅清空图片", role: .destructive) { vm.pendingClearImages = true }
+                    settingsButton("清空全部历史", role: .destructive) { vm.pendingClearAll = true }
+                    settingsButton("打开历史媒体目录") { appState.openSaveFolder() }
                 }
-                .font(.system(size: 12))
             }
         }
     }
@@ -497,7 +547,7 @@ struct SettingsView: View {
                 .frame(height: 100)
                 .scrollContentBackground(.hidden)
                 .padding(6)
-                .glassChip(in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .quietChip(in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .onDisappear { syncExcludedBundles() }
             }
         }
@@ -541,10 +591,9 @@ struct SettingsView: View {
                     }
                 }
                 HStack(spacing: 12) {
-                    Button("检查更新") {
+                    settingsButton("检查更新", prominent: true) {
                         Task { await UpdateChecker.checkManual(appState: appState) }
                     }
-                    .buttonStyle(.bordered)
                     Link("GitHub 仓库", destination: URL(string: "https://github.com/east-city-90/PinClip")!)
                         .font(.system(size: 12))
                     Link("问题反馈", destination: URL(string: "https://github.com/east-city-90/PinClip/issues")!)

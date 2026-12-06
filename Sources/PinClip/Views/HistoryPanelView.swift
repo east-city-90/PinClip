@@ -168,10 +168,10 @@ struct HistoryPanelView: View {
 
     private var topBar: some View {
         HStack(spacing: 8) {
-            HStack(spacing: 5) {
+            HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 10))
-                    .foregroundStyle(Theme.faint)
+                    .font(.system(size: 11))
+                    .foregroundStyle(searchFocused ? Theme.accent : Theme.muted)
                 TextField("搜索剪贴板…", text: Binding(
                     get: { vm.query },
                     set: {
@@ -196,60 +196,55 @@ struct HistoryPanelView: View {
                     .help("清除搜索")
                 }
             }
-            .padding(.horizontal, 9)
+            .padding(.horizontal, 10)
             .frame(height: 28)
-            .glassChip(in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(searchFocused ? Theme.accent.opacity(0.75) : .clear,
-                                  lineWidth: 1)
+            .quietChip(
+                in: Capsule(),
+                fill: Theme.controlFill,
+                border: searchFocused ? Theme.accent.opacity(0.65) : Theme.controlBorder
             )
 
-            // 原生分段控件：自动继承系统最新观感（含 Liquid Glass），tint 跟随面板根视图（magpie 靛蓝）
-            Picker("", selection: Binding(
-                get: { vm.filter },
-                set: {
-                    vm.filter = $0
-                    vm.reload()
-                }
-            )) {
-                ForEach(HistoryFilter.allCases, id: \.self) { f in
-                    Text(f.label).tag(f)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 190)
-            // NSSegmentedControl 的 SwiftUI 桥接在 selection 被程序化修改时不刷新分段高亮
-            // （每次唤起面板 resetForShow 会把 filter 重置回 .all，高亮却停在旧 tab）；
-            // .id 按 filter 强制重建控件，保证高亮永远跟随真实选中态
-            .id(vm.filter)
+            // 统一胶囊分段控件：与搜索框、圆形按钮保持严格同高 (28pt) 与一致材质
+            CapsuleSegmentedPicker(
+                options: HistoryFilter.allCases.map { ($0, $0.label) },
+                selection: Binding(
+                    get: { vm.filter },
+                    set: {
+                        vm.filter = $0
+                        vm.reload()
+                    }
+                )
+            )
 
-            // 暂停/恢复记录：此前只能去菜单栏操作，面板内没有任何入口
+            // 暂停/恢复记录：与顶栏等高 28x28 圆形按钮
             Button {
                 appState.updateSettings { $0.paused.toggle() }
             } label: {
                 Image(systemName: appState.paused ? "play.fill" : "pause.fill")
                     .font(.system(size: 11, weight: .semibold))
-                    .frame(width: 22, height: 22)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .foregroundStyle(appState.paused ? Theme.amber : Theme.fg2)
-            .glassChip(in: RoundedRectangle(cornerRadius: 7, style: .continuous),
-                       tint: appState.paused ? Theme.amber.opacity(0.16) : nil,
-                       interactive: true)
+            .quietChip(
+                in: Circle(),
+                fill: appState.paused ? Theme.amber.opacity(0.16) : Theme.controlFill,
+                border: appState.paused ? Theme.amber.opacity(0.35) : Theme.controlBorder
+            )
             .help(appState.paused ? "恢复记录" : "暂停记录")
 
             Button {
                 actions.openSettings()
             } label: {
                 Image(systemName: "gearshape")
-                    .font(.system(size: 11, weight: .semibold))
-                    .frame(width: 22, height: 22)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .frame(width: 28, height: 28)
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .foregroundStyle(Theme.fg2)
-            .glassChip(in: RoundedRectangle(cornerRadius: 7, style: .continuous), interactive: true)
+            .quietChip(in: Circle(), fill: Theme.controlFill, border: Theme.controlBorder)
             .help("设置")
         }
         .padding(.horizontal, 12)
@@ -436,14 +431,25 @@ struct HistoryPanelView: View {
     }
 
     private var androidStatusChip: some View {
-        HStack(spacing: 5) {
-            Circle()
-                .fill(androidChipColor)
-                .frame(width: 6, height: 6)
-            Text(androidChipText)
-                .font(.system(size: 10.5).monospacedDigit())
-                .foregroundStyle(Theme.muted)
+        Button {
+            if appState.androidSync?.connectionState == .connected {
+                actions.openSettings()
+            } else if appState.settings.androidSyncEnabled {
+                Task { await appState.androidSync?.connect() }
+            } else {
+                actions.openSettings()
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(androidChipColor)
+                    .frame(width: 6, height: 6)
+                Text(androidChipText)
+                    .font(.system(size: 10.5).monospacedDigit())
+                    .foregroundStyle(Theme.muted)
+            }
         }
+        .buttonStyle(.plain)
         .help(androidChipHelp)
     }
 
@@ -584,15 +590,11 @@ private struct CompactRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            RoundedRectangle(cornerRadius: 1.5)
-                .fill(selected ? Theme.accent : Color.clear)
-                .frame(width: 2.5, height: 22)
-                .shadow(color: selected ? Theme.accent.opacity(0.45) : .clear, radius: 4)
             if item.isVisual {
                 rowLeading
             }
             previewLine
-                .font(.system(size: 12))
+                .font(.system(size: 12, weight: selected ? .medium : .regular))
                 .foregroundStyle(selected ? Theme.fg : Theme.fg2)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -602,10 +604,10 @@ private struct CompactRow: View {
                 .font(.system(size: 10.5).monospacedDigit())
                 .foregroundStyle(hovering || selected ? Theme.muted : Theme.faint)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5.5)
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(selected ? Theme.glassSelected : (hovering ? Theme.glassHover : Color.clear))
         )
         .contentShape(Rectangle())
@@ -640,7 +642,7 @@ private struct CompactRow: View {
                 .overlay(RoundedRectangle(cornerRadius: 5).stroke(Theme.glassLine, lineWidth: 0.5))
         } else {
             RoundedRectangle(cornerRadius: 5)
-                .fill(Theme.glassChipTint)
+                .fill(Theme.controlFill)
                 .frame(width: 24, height: 24)
         }
     }
@@ -736,7 +738,7 @@ struct DetailPane: View {
             // 主按钮组流式换行；删除固定右缘（窄面板主按钮折行时仍贴右）
             HStack(alignment: .center, spacing: 6) {
                 FlowLayout(spacing: 6) {
-                    detailButton("粘贴", symbol: "rectangle.on.rectangle") {
+                    detailButton("粘贴", symbol: "rectangle.on.rectangle", prominent: true) {
                         pasteDisplayed(item)
                     }
                     detailButton("复制", symbol: "doc.on.doc") {
@@ -787,22 +789,27 @@ struct DetailPane: View {
         .padding(.bottom, 12)
     }
 
-    /// magpie text 按钮：pill 底 + 发丝线（浅色下与纯白详情区有边界），已应用态 accentSoft+accent
+    /// 静默玻璃胶囊按钮：与面板融为一体，不加多余的高亮玻璃框
     private func detailButton(_ title: String, symbol: String, role: ButtonRole? = nil,
-                              action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+                              prominent: Bool = false, action: @escaping () -> Void) -> some View {
+        let fg: Color = role == .destructive ? Theme.red : (prominent ? Theme.accent : Theme.fg2)
+        let fill: Color = role == .destructive
+            ? Theme.red.opacity(0.11)
+            : (prominent ? Theme.accent.opacity(0.16) : Theme.controlFill)
+        let border: Color = role == .destructive
+            ? Theme.red.opacity(0.22)
+            : (prominent ? Theme.accent.opacity(0.30) : Theme.controlBorder)
+        return Button(action: action) {
             Label(title, systemImage: symbol)
-                .font(.system(size: 11, weight: .medium))
+                .font(.system(size: 11, weight: prominent ? .semibold : .medium))
                 .labelStyle(.titleAndIcon)
                 .fixedSize()
         }
         .buttonStyle(.plain)
-        .foregroundStyle(role == .destructive ? Theme.red : Theme.fg2)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .glassChip(in: RoundedRectangle(cornerRadius: 7, style: .continuous),
-                   tint: role == .destructive ? Theme.red.opacity(0.14) : nil,
-                   interactive: true)
+        .foregroundStyle(fg)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4.5)
+        .quietChip(in: RoundedRectangle(cornerRadius: 6, style: .continuous), fill: fill, border: border)
         .help(title)
     }
 
@@ -836,7 +843,7 @@ struct DetailPane: View {
                     .padding(12)
             } else {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Theme.glassChipTint)
+                    .fill(Theme.controlFill)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .overlay(ProgressView())
                     .padding(12)
@@ -892,9 +899,11 @@ struct DetailPane: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(applied ? Theme.accent : Theme.fg2)
-                .glassChip(in: RoundedRectangle(cornerRadius: 7, style: .continuous),
-                           tint: applied ? Theme.accent.opacity(0.16) : nil,
-                           interactive: true)
+                .quietChip(
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous),
+                    fill: applied ? Theme.accent.opacity(0.16) : Theme.controlFill,
+                    border: applied ? Theme.accent.opacity(0.32) : Theme.controlBorder
+                )
                 .help(hinted ? "内容看起来适合此工具" : tool.title)
             }
             if vm.detailTransformed != nil {
@@ -910,7 +919,7 @@ struct DetailPane: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Theme.ctlFg)
-                .glassChip(in: RoundedRectangle(cornerRadius: 7, style: .continuous), interactive: true)
+                .quietChip(in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
         }
         .padding(.horizontal, 12)

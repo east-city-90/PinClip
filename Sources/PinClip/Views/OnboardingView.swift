@@ -75,7 +75,7 @@ struct OnboardingView: View {
         .padding(.horizontal, 26)
         .padding(.vertical, 24)
         .frame(width: 380)
-        .glassCard(cornerRadius: Theme.popRadius, tint: Theme.glassChipTint)
+        .glassCard(cornerRadius: Theme.popRadius, tint: Theme.glassCardTint)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear { appState.refreshPermissions() }
         .task {
@@ -113,7 +113,7 @@ struct OnboardingView: View {
             }
         }
         .padding(12)
-        .glassCard(cornerRadius: Theme.cardRadius, tint: Theme.glassChipTint, showsShadow: false)
+        .glassCard(cornerRadius: Theme.cardRadius, tint: Theme.glassCardTint, showsShadow: false)
         .padding(.horizontal, 4)
     }
 

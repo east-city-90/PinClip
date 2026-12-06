@@ -102,7 +102,7 @@ struct VisualEffectBackground: NSViewRepresentable {
     }
 }
 
-/// 内容卡片玻璃底：旧系统用 ultraThinMaterial + 轻染色，保留发丝高光边与柔影
+/// 内容卡片底：轻柔半透明叠色 + 克制发丝边，避免多层毛玻璃互叠发灰
 struct GlassCardBackground: View {
     var cornerRadius: CGFloat = 12
     var tint: Color = Theme.glassCardTint
@@ -111,57 +111,56 @@ struct GlassCardBackground: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         shape
-            .fill(.ultraThinMaterial)
-            .overlay(shape.fill(tint))
-            .overlay(shape.strokeBorder(Theme.glassRim, lineWidth: 0.7))
-            .shadow(color: .black.opacity(showsShadow ? 0.07 : 0), radius: 10, y: 3)
+            .fill(tint)
+            .overlay(shape.strokeBorder(Theme.glassLine, lineWidth: 0.6))
+            .shadow(color: .black.opacity(showsShadow ? 0.05 : 0), radius: 8, y: 2)
     }
 }
 
 extension View {
-    /// 整窗/浮层玻璃：macOS 26+ 使用系统 Liquid Glass，旧系统使用 NSVisualEffectView 后方毛玻璃
+    /// 主面板窗体毛玻璃：用 NSVisualEffectView (.popover) 采样窗后桌面，
+    /// 避免 macOS 26 .glassEffect 大面积应用时的边缘折射畸变和后方文字穿透。
+    func panelSurface<S: InsettableShape>(in shape: S, tint: Color = Theme.glassVeil) -> some View {
+        self
+            .background {
+                ZStack {
+                    VisualEffectBackground(material: .popover, blendingMode: .behindWindow, state: .active)
+                    shape.fill(tint)
+                }
+            }
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Theme.glassRim, lineWidth: 0.6))
+    }
+
+    /// 浮层小工具条/HUD 玻璃：macOS 26+ 使用系统 Liquid Glass，旧系统回退毛玻璃
     @ViewBuilder
     func glassSurface<S: InsettableShape>(in shape: S, tint: Color? = nil) -> some View {
         if #available(macOS 26.0, *) {
             self
                 .clipShape(shape)
                 .glassEffect(.regular.tint(tint), in: shape)
-                .overlay(shape.strokeBorder(Theme.glassRim, lineWidth: 0.8))
+                .overlay(shape.strokeBorder(Theme.glassRim, lineWidth: 0.7))
         } else {
             self
                 .background {
                     ZStack {
                         VisualEffectBackground(material: .popover, blendingMode: .behindWindow, state: .active)
-                        shape.fill(Theme.glassVeil)
+                        shape.fill(tint ?? Theme.glassVeil)
                     }
                 }
                 .clipShape(shape)
-                .overlay(shape.strokeBorder(Theme.glassRim, lineWidth: 0.8))
+                .overlay(shape.strokeBorder(Theme.glassRim, lineWidth: 0.7))
         }
     }
 
-    /// 玻璃控件胶囊（搜索框 / 工具按钮 / 键帽）；interactive 会在悬停时产生玻璃形变
-    @ViewBuilder
-    func glassChip<S: InsettableShape>(in shape: S,
-                                       tint: Color? = nil,
-                                       interactive: Bool = false) -> some View {
-        if #available(macOS 26.0, *) {
-            let glass: Glass = interactive ? .regular.interactive() : .regular
-            self
-                .clipShape(shape)
-                .glassEffect(glass.tint(tint), in: shape)
-                .overlay(shape.strokeBorder(Theme.glassRim, lineWidth: 0.6))
-        } else {
-            self
-                .background {
-                    ZStack {
-                        shape.fill(.ultraThinMaterial)
-                        shape.fill(tint ?? Theme.glassChipTint)
-                    }
-                }
-                .clipShape(shape)
-                .overlay(shape.strokeBorder(Theme.glassRim, lineWidth: 0.6))
-        }
+    /// 静默玻璃内控件（搜索框 / 分段 / 工具按钮 / 键帽）：无强反光玻璃框，保持内容区干净克制
+    func quietChip<S: InsettableShape>(in shape: S,
+                                       fill: Color = Theme.controlFill,
+                                       border: Color = Theme.controlBorder) -> some View {
+        self
+            .background(shape.fill(fill))
+            .overlay(shape.strokeBorder(border, lineWidth: 0.5))
+            .clipShape(shape)
     }
 
     /// 内容卡片玻璃底（设置卡片 / 文件行 / 引导卡）
@@ -169,6 +168,43 @@ extension View {
                    tint: Color = Theme.glassCardTint,
                    showsShadow: Bool = true) -> some View {
         background(GlassCardBackground(cornerRadius: cornerRadius, tint: tint, showsShadow: showsShadow))
+    }
+}
+
+/// 统一胶囊分段控件：与面板顶栏/设置卡片保持一致的 28pt 高度与静默玻璃材质
+struct CapsuleSegmentedPicker<Value: Hashable>: View {
+    let options: [(value: Value, label: String)]
+    @Binding var selection: Value
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(Array(options.enumerated()), id: \.offset) { _, option in
+                let active = selection == option.value
+                Button {
+                    selection = option.value
+                } label: {
+                    Text(option.label)
+                        .font(.system(size: 11.5, weight: active ? .semibold : .regular))
+                        .foregroundStyle(active ? Theme.fg : Theme.muted)
+                        .padding(.horizontal, 10)
+                        .frame(height: 23)
+                        .background {
+                            if active {
+                                Capsule()
+                                    .fill(Theme.segActiveFill)
+                                    .overlay(Capsule().strokeBorder(Theme.segActiveBorder, lineWidth: 0.5))
+                                    .shadow(color: .black.opacity(0.08), radius: 2, y: 1)
+                            }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2.5)
+        .frame(height: 28)
+        .quietChip(in: Capsule(), fill: Theme.controlFill, border: Theme.controlBorder)
+        .animation(.easeOut(duration: 0.14), value: selection)
     }
 }
 

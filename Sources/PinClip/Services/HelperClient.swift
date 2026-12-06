@@ -21,7 +21,7 @@ struct HelperClient {
     func ping() async -> Bool {
         var req = URLRequest(url: base.appendingPathComponent("ping"))
         req.timeoutInterval = 2
-        guard let (resp, _) = try? await session.data(for: req),
+        guard let (_, resp) = try? await session.data(for: req),
               (resp as? HTTPURLResponse)?.statusCode == 200 else { return false }
         return true
     }
