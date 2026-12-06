@@ -10,7 +10,8 @@ final class HistoryStore {
     /// 历史库无法打开，已降级为内存库（本次运行数据不落盘，重启不保留）
     public private(set) var degraded = false
 
-    private let db: Database
+    /// Database 自身用串行队列保证线程安全；保留策略/图片落盘在 ioQueue 访问它。
+    private nonisolated(unsafe) let db: Database
     private let ioQueue = DispatchQueue(label: "pinclip.store.io", qos: .userInitiated)
     private var settingsProvider: () -> AppSettings
     private var retentionTimer: Timer?
@@ -56,7 +57,7 @@ final class HistoryStore {
     @discardableResult
     func record(text: String, source: AppSource, sourceURL: String? = nil) -> Bool {
         let hash = ImageKit.sha256Hex(Data(text.utf8))
-        if bumpIfExists(hash: hash) { return true }
+        if bumpIfExists(hash: hash, kind: .text) { return true }
         return insertRecord(
             sql: """
             INSERT INTO items (kind, content_hash, text_content, source_app, source_name, source_url, created_at)
@@ -74,6 +75,9 @@ final class HistoryStore {
     func recordImage(png: Data?, tiff: Data?, source: AppSource, kind: ClipKind = .image, sourceURL: String? = nil) {
         guard kind == .image || kind == .screenshot else { return }
         guard png != nil || tiff != nil else { return }
+        // 用复制发生的时间入库，而不是后台解码/落盘完成的时间：
+        // 大图处理期间用户可能又复制了文本，否则图片会错误地排到文本后面。
+        let createdAt = Date().timeIntervalSince1970
         ioQueue.async { [weak self] in
             guard let payload = ImageKit.canonicalImage(png: png, tiff: tiff) else {
                 NSLog("PinClip: 剪贴板位图解码失败（忽略本次图片记录）")
@@ -88,8 +92,8 @@ final class HistoryStore {
             let thumb = ImageKit.thumbnail(png: payload.data, maxDim: 320)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                if self.bumpIfExists(hash: hash) { return }
-                self.insertRecord(
+                if self.bumpIfExists(hash: hash, kind: kind, createdAt: createdAt) { return }
+                _ = self.insertRecord(
                     sql: """
                     INSERT INTO items (kind, content_hash, text_content, media_path, thumb_path, source_app, source_name, source_url, width, height, created_at)
                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
@@ -101,7 +105,7 @@ final class HistoryStore {
                         .text(source.bundleID ?? ""), .text(source.name ?? ""),
                         sourceURL.map { SQLValue.text($0) } ?? .null,
                         .int(payload.width), .int(payload.height),
-                        .double(Date().timeIntervalSince1970),
+                        .double(createdAt),
                     ]
                 )
             }
@@ -114,7 +118,7 @@ final class HistoryStore {
         guard !paths.isEmpty else { return false }
         let joined = paths.joined(separator: "\n")
         let hash = ImageKit.sha256Hex(Data(joined.utf8))
-        if bumpIfExists(hash: hash) { return true }
+        if bumpIfExists(hash: hash, kind: .files) { return true }
         return insertRecord(
             sql: """
             INSERT INTO items (kind, content_hash, text_content, source_app, source_name, source_url, created_at)
@@ -135,7 +139,27 @@ final class HistoryStore {
     func page(query: String, kind: HistoryFilter, limit: Int = 200, offset: Int = 0) -> HistoryPage {
         var conditions: [String] = []
         var binds: [SQLValue] = []
-        if kind != .all {
+        if kind == .image {
+            // 「图片」不仅包含剪贴板位图/截图，也包含访达里复制的单张图片文件。
+            // 单张图片文件的 text_content 只有一个路径（不含换行），按扩展名判断即可；
+            // 多文件条目仍留在「文件」分类，避免误判。
+            let extConditions = ImageFileTypes.extensions
+                .map { "lower(text_content) LIKE '%.\($0)'" }
+                .joined(separator: " OR ")
+            conditions.append("(kind IN (?, ?) OR (kind = ? AND instr(text_content, char(10)) = 0 AND (\(extConditions))))")
+            binds.append(contentsOf: [
+                .text(ClipKind.image.rawValue),
+                .text(ClipKind.screenshot.rawValue),
+                .text(ClipKind.files.rawValue),
+            ])
+        } else if kind == .files {
+            // 与图片筛选互斥：单张图片文件归「图片」，多文件条目（即使含图片）仍归「文件」
+            let extConditions = ImageFileTypes.extensions
+                .map { "lower(text_content) LIKE '%.\($0)'" }
+                .joined(separator: " OR ")
+            conditions.append("(kind = ? AND (instr(text_content, char(10)) > 0 OR NOT (\(extConditions))))")
+            binds.append(.text(ClipKind.files.rawValue))
+        } else if kind != .all {
             let placeholders = kind.sqlKinds.map { _ in "?" }.joined(separator: ",")
             conditions.append("kind IN (\(placeholders))")
             binds.append(contentsOf: kind.sqlKinds.map { SQLValue.text($0) })
@@ -146,8 +170,10 @@ final class HistoryStore {
                 .replacingOccurrences(of: "%", with: "\\%")
                 .replacingOccurrences(of: "_", with: "\\_")
             let like = "%\(escaped)%"
-            conditions.append("(text_content LIKE ?1 ESCAPE '\\' OR source_name LIKE ?1 ESCAPE '\\' OR source_url LIKE ?1 ESCAPE '\\')")
-            binds.append(.text(like))
+            // 三个字段共用同一个搜索词；这里必须用三个未编号 ?，
+            // 不能与前面的 kind 占位符混用 ?1（SQLite 会把 ?1 指向第一个 kind 参数）。
+            conditions.append("(text_content LIKE ? ESCAPE '\\' OR source_name LIKE ? ESCAPE '\\' OR source_url LIKE ? ESCAPE '\\')")
+            binds.append(contentsOf: [.text(like), .text(like), .text(like)])
         }
         func selectSQL(pinnedFlag: Int, withPaging: Bool) -> (String, [SQLValue]) {
             var all = conditions
@@ -339,11 +365,15 @@ final class HistoryStore {
         }
     }
 
-    private func bumpIfExists(hash: String) -> Bool {
-        let existing = db.scalarInt("SELECT id FROM items WHERE content_hash=?1", binds: [.text(hash)])
+    private func bumpIfExists(hash: String, kind: ClipKind, createdAt: TimeInterval = Date().timeIntervalSince1970) -> Bool {
+        // 必须连同 kind 查询：文本和文件路径可能产生相同 SHA-256，
+        // 只按 hash 会把「复制路径文本」和「复制该文件」误判成同一条。
+        let existing = db.scalarInt("SELECT id FROM items WHERE content_hash=?1 AND kind=?2", binds: [
+            .text(hash), .text(kind.rawValue),
+        ])
         guard let id = existing else { return false }
         try? db.run("UPDATE items SET created_at=?1, hit_count=hit_count+1 WHERE id=?2", binds: [
-            .double(Date().timeIntervalSince1970), .int(id),
+            .double(createdAt), .int(id),
         ])
         changed()
         return true

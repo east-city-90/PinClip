@@ -93,7 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if historyStore.degraded {
             appState.showToast("历史库损坏已重置（旧数据备份于 Application Support）")
         }
-        if !appState.screenPermission || !appState.settings.firstRunDone {
+        if !appState.settings.firstRunDone {
             panelController.showPanel()
         }
 

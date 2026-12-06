@@ -21,6 +21,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private weak var appState: AppState?
     private weak var hotkeys: HotKeyManager?
     private var pauseItem: NSMenuItem?
+    private var pausedObserver: NSObjectProtocol?
 
     init(actions: Actions, appState: AppState, hotkeys: HotKeyManager) {
         self.actions = actions
@@ -30,14 +31,29 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         menu.delegate = self
         buildMenu()
         statusItem.menu = menu
-        if let button = statusItem.button {
-            let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .medium)
-            let icon = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: "PinClip")?
-                .withSymbolConfiguration(config)
-            icon?.isTemplate = true
-            button.image = icon
-            button.toolTip = "PinClip 贴剪"
+        updateStatusIcon()
+        pausedObserver = NotificationCenter.default.addObserver(forName: .pinclipPausedChanged, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.updateStatusIcon()
+            }
         }
+    }
+
+    nonisolated func menuNeedsUpdate(_ menu: NSMenu) {
+        MainActor.assumeIsolated { buildMenu() }
+    }
+
+    private func updateStatusIcon() {
+        guard let button = statusItem.button else { return }
+        let paused = appState?.settings.paused ?? false
+        let symbol = paused ? "pin.slash.fill" : "pin.fill"
+        let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+        let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: "PinClip")?
+            .withSymbolConfiguration(config)
+        icon?.isTemplate = true
+        button.image = icon
+        button.appearsDisabled = paused
+        button.toolTip = paused ? "PinClip 贴剪（记录已暂停）" : "PinClip 贴剪"
     }
 
     /// 打开菜单时刷新快捷键显示与暂停状态

@@ -26,11 +26,11 @@ final class PinWindowController {
     func pin(fileAtPath path: String, restoreFrame: CGRect? = nil) -> PinRequestResult {
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
               let cg = ImageKit.cgImage(from: data) else { return .notImage }
-        return pin(cgImage: cg, restoreFrame: restoreFrame)
+        return pin(cgImage: cg, restoreFrame: restoreFrame, sourcePath: path)
     }
 
     @discardableResult
-    func pin(cgImage cg: CGImage, restoreFrame: CGRect? = nil) -> PinRequestResult {
+    func pin(cgImage cg: CGImage, restoreFrame: CGRect? = nil, sourcePath: String? = nil) -> PinRequestResult {
         let settings = appState?.settings ?? AppSettings()
         if restoreFrame == nil, pins.count >= settings.pinLimit {
             appState?.showToast("最多同时贴 \(settings.pinLimit) 张贴图")
@@ -69,6 +69,9 @@ final class PinWindowController {
         let image = NSImage(cgImage: cg, size: natural)
         let panel = PinPanel(image: image, baseSize: natural)
         panel.controller = self
+        // 重启恢复只对「有源文件」的贴图生效；剪贴板位图/截图的贴图没有可恢复路径。
+        // 之前这里从未赋值，saveState 永远写出空数组，导致恢复开关形同虚设。
+        panel.sourcePath = sourcePath
         let frame = CGRect(origin: origin, size: size)
         panel.setFrame(frame, display: true)
         configure(panel)

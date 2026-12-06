@@ -27,20 +27,16 @@ struct SourceIconView: View {
     }
 }
 
-/// 弹层 Toast（magpie pop：94–96% 底 + blur(24) + 11px 圆角 + 三层柔影）
+/// 弹层 Toast（Liquid Glass 胶囊：系统玻璃 / 旧系统毛玻璃 + 高光边）
 struct ToastView: View {
     let text: String
 
     var body: some View {
         Text(text)
-            .font(.system(size: 12.5))
-            .padding(.horizontal, 12)
+            .font(.system(size: 12.5, weight: .medium))
+            .padding(.horizontal, 13)
             .padding(.vertical, 9)
-            .background(
-                Rectangle()
-                    .fill(.ultraThinMaterial)
-                    .clipShape(RoundedRectangle(cornerRadius: 11))
-            )
+            .glassSurface(in: RoundedRectangle(cornerRadius: 11, style: .continuous))
             .shadow(color: .black.opacity(0.16), radius: 22, y: 8)
             .shadow(color: .black.opacity(0.06), radius: 4, y: 2)
             .shadow(color: .black.opacity(0.10), radius: 0.5)
@@ -81,18 +77,98 @@ struct SectionHeader: View {
 
 // MARK: - Liquid Glass 表面（macOS 26+ 系统液态玻璃；旧系统回退毛玻璃）
 
+/// 真实的后方取样毛玻璃（旧系统）：窗口透明时采样桌面与后方窗口
+struct VisualEffectBackground: NSViewRepresentable {
+    var material: NSVisualEffectView.Material = .popover
+    var blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
+    var state: NSVisualEffectView.State = .active
+    var emphasized = false
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = material
+        view.blendingMode = blendingMode
+        view.state = state
+        view.isEmphasized = emphasized
+        view.autoresizingMask = [.width, .height]
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {
+        view.material = material
+        view.blendingMode = blendingMode
+        view.state = state
+        view.isEmphasized = emphasized
+    }
+}
+
+/// 内容卡片玻璃底：旧系统用 ultraThinMaterial + 轻染色，保留发丝高光边与柔影
+struct GlassCardBackground: View {
+    var cornerRadius: CGFloat = 12
+    var tint: Color = Theme.glassCardTint
+    var showsShadow = true
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        shape
+            .fill(.ultraThinMaterial)
+            .overlay(shape.fill(tint))
+            .overlay(shape.strokeBorder(Theme.glassRim, lineWidth: 0.7))
+            .shadow(color: .black.opacity(showsShadow ? 0.07 : 0), radius: 10, y: 3)
+    }
+}
+
 extension View {
+    /// 整窗/浮层玻璃：macOS 26+ 使用系统 Liquid Glass，旧系统使用 NSVisualEffectView 后方毛玻璃
     @ViewBuilder
-    func glassSurface<S: Shape>(in shape: S) -> some View {
+    func glassSurface<S: InsettableShape>(in shape: S, tint: Color? = nil) -> some View {
         if #available(macOS 26.0, *) {
-            self.glassEffect(in: shape)
+            self
+                .clipShape(shape)
+                .glassEffect(.regular.tint(tint), in: shape)
+                .overlay(shape.strokeBorder(Theme.glassRim, lineWidth: 0.8))
         } else {
             self
-                .background(
-                    Rectangle().fill(.ultraThinMaterial)
-                )
+                .background {
+                    ZStack {
+                        VisualEffectBackground(material: .popover, blendingMode: .behindWindow, state: .active)
+                        shape.fill(Theme.glassVeil)
+                    }
+                }
                 .clipShape(shape)
+                .overlay(shape.strokeBorder(Theme.glassRim, lineWidth: 0.8))
         }
+    }
+
+    /// 玻璃控件胶囊（搜索框 / 工具按钮 / 键帽）；interactive 会在悬停时产生玻璃形变
+    @ViewBuilder
+    func glassChip<S: InsettableShape>(in shape: S,
+                                       tint: Color? = nil,
+                                       interactive: Bool = false) -> some View {
+        if #available(macOS 26.0, *) {
+            let glass: Glass = interactive ? .regular.interactive() : .regular
+            self
+                .clipShape(shape)
+                .glassEffect(glass.tint(tint), in: shape)
+                .overlay(shape.strokeBorder(Theme.glassRim, lineWidth: 0.6))
+        } else {
+            self
+                .background {
+                    ZStack {
+                        shape.fill(.ultraThinMaterial)
+                        shape.fill(tint ?? Theme.glassChipTint)
+                    }
+                }
+                .clipShape(shape)
+                .overlay(shape.strokeBorder(Theme.glassRim, lineWidth: 0.6))
+        }
+    }
+
+    /// 内容卡片玻璃底（设置卡片 / 文件行 / 引导卡）
+    func glassCard(cornerRadius: CGFloat = 12,
+                   tint: Color = Theme.glassCardTint,
+                   showsShadow: Bool = true) -> some View {
+        background(GlassCardBackground(cornerRadius: cornerRadius, tint: tint, showsShadow: showsShadow))
     }
 }
 

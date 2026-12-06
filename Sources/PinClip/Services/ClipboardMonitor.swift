@@ -40,6 +40,9 @@ final class ClipboardMonitor {
         // 自己刚写回的（面板回填 / 截图复制 / 贴图复制）不算一次新复制
         if ClipboardWriter.isOwnWrite(changeCount: cc) { return }
 
+        // 密码管理器等标记为 Concealed/Transient 的内容一律不落库（也覆盖启动时的强制采集）
+        if ClipboardReader.shouldIgnoreCurrentPasteboard() { return }
+
         let source = AppSource.current()
         let sourceURL = ClipboardReader.currentSourceURL()
         let content = ClipboardReader.readCurrent()

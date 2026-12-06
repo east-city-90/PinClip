@@ -6,6 +6,8 @@ import Observation
 protocol PanelActions: AnyObject {
     /// 回填剪贴板；paste=true 时向原 App 自动粘贴
     func activate(_ item: ClipItem, paste: Bool)
+    /// 回填转换后的文本（详情工具处理结果）；paste=true 时向原 App 自动粘贴
+    func activateText(_ text: String, for item: ClipItem, paste: Bool)
     /// 仅复制为纯文本
     func copyPlain(_ item: ClipItem)
     func togglePin(_ item: ClipItem)
@@ -30,8 +32,6 @@ final class AppState {
     var paused = false
     /// 截图时发现权限缺失 → 强制展示权限引导（首启之外的场景）
     var showPermissionGuide = false
-    /// 面板内 toast 文案（nil 隐藏）
-    var toastText: String?
 
     let settingsStore: SettingsStore
 
@@ -65,12 +65,18 @@ final class AppState {
     // MARK: 设置
 
     func updateSettings(_ mutate: (inout AppSettings) -> Void) {
+        let oldTextLimit = settings.textLimit
+        let oldImageDays = settings.imageDays
         mutate(&settings)
         settingsStore.settings = settings
         settingsStore.save()
         if paused != settings.paused {
             paused = settings.paused
             NotificationCenter.default.post(name: .pinclipPausedChanged, object: nil)
+        }
+        // 保留策略调整后立即生效，不必等 6 小时定时器或下次启动
+        if settings.textLimit != oldTextLimit || settings.imageDays != oldImageDays {
+            historyStore?.runRetention()
         }
     }
 
@@ -110,8 +116,8 @@ final class AppState {
     }
 
     func showToast(_ text: String) {
-        toastText = text
-        NotificationCenter.default.post(name: .pinclipToast, object: nil)
+        // 独立浮窗：不依赖面板/设置窗口是否可见
+        ToastPresenter.shared.show(text)
     }
 }
 

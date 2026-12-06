@@ -61,7 +61,9 @@ final class SettingsWindowController {
             window.styleMask.insert(.fullSizeContentView)
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .visible
-            window.backgroundColor = NSColor.windowBackgroundColor
+            window.titlebarSeparatorStyle = .none
+            window.isOpaque = false
+            window.backgroundColor = .clear
             window.contentView = NSHostingView(rootView: SettingsView(appState: appState, vm: vm))
             window.center()
             self.window = window

@@ -75,11 +75,7 @@ struct OnboardingView: View {
         .padding(.horizontal, 26)
         .padding(.vertical, 24)
         .frame(width: 380)
-        .background(RoundedRectangle(cornerRadius: Theme.popRadius).fill(Theme.card))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.popRadius)
-                .stroke(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1)
-        )
+        .glassCard(cornerRadius: Theme.popRadius, tint: Theme.glassChipTint)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear { appState.refreshPermissions() }
         .task {
@@ -117,7 +113,7 @@ struct OnboardingView: View {
             }
         }
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: Theme.cardRadius).fill(Theme.card))
+        .glassCard(cornerRadius: Theme.cardRadius, tint: Theme.glassChipTint, showsShadow: false)
         .padding(.horizontal, 4)
     }
 

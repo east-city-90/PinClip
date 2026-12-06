@@ -46,12 +46,18 @@ final class PanelVM {
         orderedItems.first { $0.id == selectedID }
     }
 
+    /// 默认选中最新复制的普通条目；没有普通条目时才回退到置顶条目。
+    /// 不能直接用 orderedItems.first——它会把置顶区第一条当成默认选中项。
+    private var defaultSelectionID: Int64? {
+        items.first?.id ?? pinned.first?.id
+    }
+
     func resetForShow() {
         query = ""
         filter = .all
         reload()
         // 唤起时无条件选中最新一条（用户预期：默认选中最新的）
-        selectedID = orderedItems.first?.id
+        selectedID = defaultSelectionID
     }
 
     func reload() {
@@ -62,14 +68,18 @@ final class PanelVM {
         hasMore = page.hasMore
         loadingMore = false
         if selectedID == nil || !orderedItems.contains(where: { $0.id == selectedID }) {
-            selectedID = orderedItems.first?.id
+            selectedID = defaultSelectionID
         }
     }
 
     func reloadPreservingSelection() {
         let keep = selectedID
         reload()
-        selectedID = keep
+        // reload 已把失效的 selectedID 换成 fallback；这里不能再无条件写回旧 id，
+        // 否则删除/保留策略清掉当前条目后，详情区会一直停在空选中态。
+        if let keep, orderedItems.contains(where: { $0.id == keep }) {
+            selectedID = keep
+        }
     }
 
     /// 滚动到底部时增量加载更早条目
@@ -122,11 +132,11 @@ struct HistoryPanelView: View {
         VStack(spacing: 0) {
             topBar
             if appState.paused { pausedBanner }
-            Divider().overlay(Theme.line)
+            Divider().overlay(Theme.glassLine)
             HStack(spacing: 0) {
                 masterList
                     .frame(width: 264)
-                Divider().overlay(Theme.line)
+                Divider().overlay(Theme.glassLine)
                 DetailPane(item: vm.selectedItem, appState: appState, actions: actions, vm: vm)
             }
             footerHints
@@ -152,10 +162,6 @@ struct HistoryPanelView: View {
             vm.observerTokens.removeAll()
         }
         .onChange(of: vm.store?.revision ?? 0) { _, _ in vm.reloadPreservingSelection() }
-        .onChange(of: appState.toastText) { _, newValue in
-            guard let newValue else { return }
-            vm.showToast(newValue)
-        }
     }
 
     // MARK: 顶栏（44px：搜索 / 分段过滤）
@@ -190,13 +196,13 @@ struct HistoryPanelView: View {
                     .help("清除搜索")
                 }
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 9)
             .frame(height: 28)
-            .background(Theme.pill, in: RoundedRectangle(cornerRadius: 8))
+            .glassChip(in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(searchFocused ? Theme.accent.opacity(0.7) : Theme.line,
-                            lineWidth: searchFocused ? 1 : 0.5)
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(searchFocused ? Theme.accent.opacity(0.75) : .clear,
+                                  lineWidth: 1)
             )
 
             // 原生分段控件：自动继承系统最新观感（含 Liquid Glass），tint 跟随面板根视图（magpie 靛蓝）
@@ -218,6 +224,33 @@ struct HistoryPanelView: View {
             // （每次唤起面板 resetForShow 会把 filter 重置回 .all，高亮却停在旧 tab）；
             // .id 按 filter 强制重建控件，保证高亮永远跟随真实选中态
             .id(vm.filter)
+
+            // 暂停/恢复记录：此前只能去菜单栏操作，面板内没有任何入口
+            Button {
+                appState.updateSettings { $0.paused.toggle() }
+            } label: {
+                Image(systemName: appState.paused ? "play.fill" : "pause.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(appState.paused ? Theme.amber : Theme.fg2)
+            .glassChip(in: RoundedRectangle(cornerRadius: 7, style: .continuous),
+                       tint: appState.paused ? Theme.amber.opacity(0.16) : nil,
+                       interactive: true)
+            .help(appState.paused ? "恢复记录" : "暂停记录")
+
+            Button {
+                actions.openSettings()
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.fg2)
+            .glassChip(in: RoundedRectangle(cornerRadius: 7, style: .continuous), interactive: true)
+            .help("设置")
         }
         .padding(.horizontal, 12)
         .frame(height: 44)
@@ -233,7 +266,7 @@ struct HistoryPanelView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 5)
-        .background(Theme.amberSoft)
+        .background(Theme.amber.opacity(0.12))
     }
 
     // MARK: 左侧：摘要列表（ScrollView + 显式手势；List 的 selection 会与行手势冲突）
@@ -357,7 +390,10 @@ struct HistoryPanelView: View {
         }
         .padding(.horizontal, 12)
         .frame(height: 28)
-        .background(Theme.card2)
+        .background(Theme.glassFooterTint)
+        .overlay(alignment: .top) {
+            Rectangle().fill(Theme.glassLine).frame(height: 0.5)
+        }
     }
 
     // MARK: Android 连接 + 同步状态（底栏常驻；颜色语义与设置页 Android 卡片一致）
@@ -388,7 +424,7 @@ struct HistoryPanelView: View {
         switch sync?.connectionState {
         case .connected:
             return appState.settings.androidSyncEnabled
-                ? "Mac ⇄ 手机剪贴板文本自动同步中（设置 → 通用 可关闭）"
+                ? "Mac 复制的文本会推送到手机；手机复制的文本进入历史（设置 → 通用 可关闭）"
                 : "已连接但同步未开启（设置 → 通用 → Android 设备同步）"
         case .error:
             return sync?.lastError ?? "设备连接丢失，可到 设置 → 通用 重新接入"
@@ -445,17 +481,20 @@ struct HistoryPanelView: View {
                 searchFocused = true
             }
         })
-        vm.observerTokens.append(center.addObserver(forName: .pinclipToast, object: nil, queue: .main) { note in
-            Task { @MainActor in
-                if let text = note.userInfo?["text"] as? String { vm.showToast(text) }
-            }
-        })
     }
 
     // MARK: 键盘流（非激活面板：窗口级 keyDown 路由）
 
     private func handleKey(_ event: NSEvent, vm: PanelVM) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
+        // 中文/日文/韩文输入法组字期间，方向键、Enter、Esc 属于候选词操作，必须透传。
+        // 否则 ↑↓ 会移动列表、Enter 会直接粘贴，输入法候选框无法正常选词。
+        if searchFocused,
+           let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
+           editor.hasMarkedText() {
+            return false
+        }
 
         // 搜索框聚焦时输入优先：字符/⌫ 透传给输入框；↑↓ 保持列表导航；⏎ 粘贴；Esc 先清空搜索
         if searchFocused {
@@ -464,11 +503,9 @@ struct HistoryPanelView: View {
                 vm.moveSelection(-1); return true
             case 125: // ↓ 列表导航
                 vm.moveSelection(1); return true
-            case 36, 76: // ⏎ 粘贴选中项
-                if flags.contains(.command) {
-                    if let item = vm.selectedItem { actions.activate(item, paste: false) }
-                } else if let item = vm.selectedItem {
-                    actions.activate(item, paste: appState.settings.autoPaste)
+            case 36, 76: // ⏎ 粘贴选中项（若详情区有转换结果，使用眼前看到的转换文本）
+                if let item = vm.selectedItem {
+                    activateDisplayed(item, paste: !flags.contains(.command) && appState.settings.autoPaste)
                 }
                 return true
             case 53: // Esc：有搜索词先清空搜索，无则收起面板
@@ -498,11 +535,9 @@ struct HistoryPanelView: View {
             vm.moveSelection(-1); return true
         case 125: // ↓
             vm.moveSelection(1); return true
-        case 36, 76: // Enter
-            if flags.contains(.command) {
-                if let item = vm.selectedItem { actions.activate(item, paste: false) }
-            } else if let item = vm.selectedItem {
-                actions.activate(item, paste: appState.settings.autoPaste)
+        case 36, 76: // Enter（与详情区「粘贴」按钮一致：优先使用转换结果）
+            if let item = vm.selectedItem {
+                activateDisplayed(item, paste: !flags.contains(.command) && appState.settings.autoPaste)
             }
             return true
         case 51: // ⌫
@@ -525,6 +560,14 @@ struct HistoryPanelView: View {
             return false
         }
     }
+
+    private func activateDisplayed(_ item: ClipItem, paste: Bool) {
+        if item.kind == .text, let t = vm.detailTransformed {
+            actions.activateText(t, for: item, paste: paste)
+        } else {
+            actions.activate(item, paste: paste)
+        }
+    }
 }
 
 // MARK: - 列表行（悬停 pill / 选中靛蓝条 / 等宽时间）
@@ -541,9 +584,10 @@ private struct CompactRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            RoundedRectangle(cornerRadius: 1)
+            RoundedRectangle(cornerRadius: 1.5)
                 .fill(selected ? Theme.accent : Color.clear)
-                .frame(width: 2, height: 22)
+                .frame(width: 2.5, height: 22)
+                .shadow(color: selected ? Theme.accent.opacity(0.45) : .clear, radius: 4)
             if item.isVisual {
                 rowLeading
             }
@@ -561,11 +605,12 @@ private struct CompactRow: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
         .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(selected ? Theme.sel : (hovering ? Theme.pill : Color.clear))
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(selected ? Theme.glassSelected : (hovering ? Theme.glassHover : Color.clear))
         )
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
         .task(id: item.id) {
             // 缩略图后台解码（64px ImageIO 降采样 + NSCache），行渲染零解码
             if let path = item.displayImagePath, vm.thumbImages[path] == nil {
@@ -592,10 +637,10 @@ private struct CompactRow: View {
                 .scaledToFill()
                 .frame(width: 24, height: 24)
                 .clipShape(RoundedRectangle(cornerRadius: 5))
-                .overlay(RoundedRectangle(cornerRadius: 5).stroke(Theme.line.opacity(0.5), lineWidth: 0.5))
+                .overlay(RoundedRectangle(cornerRadius: 5).stroke(Theme.glassLine, lineWidth: 0.5))
         } else {
             RoundedRectangle(cornerRadius: 5)
-                .fill(Theme.pill)
+                .fill(Theme.glassChipTint)
                 .frame(width: 24, height: 24)
         }
     }
@@ -652,7 +697,7 @@ struct DetailPane: View {
             if let item {
                 VStack(spacing: 0) {
                     content(for: item)          // 详情优先展示
-                    Divider().overlay(Theme.line)
+                    Divider().overlay(Theme.glassLine)
                     footer(for: item)           // 操作按钮 + 元信息
                 }
                 .task(id: item.id) {
@@ -680,7 +725,7 @@ struct DetailPane: View {
                 emptyDetail
             }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Theme.glassPaneTint)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -755,14 +800,9 @@ struct DetailPane: View {
         .foregroundStyle(role == .destructive ? Theme.red : Theme.fg2)
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .background(
-            RoundedRectangle(cornerRadius: 6)
-                .fill(role == .destructive ? Theme.redSoft : Theme.card)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 6)
-                .stroke(role == .destructive ? Theme.red.opacity(0.4) : Theme.line, lineWidth: 0.5)
-        )
+        .glassChip(in: RoundedRectangle(cornerRadius: 7, style: .continuous),
+                   tint: role == .destructive ? Theme.red.opacity(0.14) : nil,
+                   interactive: true)
         .help(title)
     }
 
@@ -787,7 +827,7 @@ struct DetailPane: View {
     /// 图片：撑满可用空间的大图预览（后台降采样解码，加载中显示占位）
     @ViewBuilder
     private func imageContent(for item: ClipItem) -> some View {
-        if let path = item.displayImagePath {
+        if item.displayImagePath != nil {
             if let image = vm.detailImage {
                 Image(nsImage: image)
                     .resizable()
@@ -795,8 +835,8 @@ struct DetailPane: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(12)
             } else {
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(Theme.pill)
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Theme.glassChipTint)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .overlay(ProgressView())
                     .padding(12)
@@ -852,14 +892,9 @@ struct DetailPane: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(applied ? Theme.accent : Theme.fg2)
-                .background(
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(applied ? Theme.accentSoft : Theme.card)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .stroke(applied ? Color.clear : Theme.line, lineWidth: 0.5)
-                )
+                .glassChip(in: RoundedRectangle(cornerRadius: 7, style: .continuous),
+                           tint: applied ? Theme.accent.opacity(0.16) : nil,
+                           interactive: true)
                 .help(hinted ? "内容看起来适合此工具" : tool.title)
             }
             if vm.detailTransformed != nil {
@@ -875,7 +910,7 @@ struct DetailPane: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Theme.ctlFg)
-                .background(Theme.pill, in: RoundedRectangle(cornerRadius: 6))
+                .glassChip(in: RoundedRectangle(cornerRadius: 7, style: .continuous), interactive: true)
             }
         }
         .padding(.horizontal, 12)
@@ -936,7 +971,7 @@ struct DetailPane: View {
             // Apple 系统翻译：智能目标语言
             // 文本含中文 → 译英文（中英互译主场景）；纯西文 → 译系统首选语言
             guard ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 15 else {
-                appState.showToast("翻译需要 macOS 15 及以上版本")
+                vm.showToast("翻译需要 macOS 15 及以上版本")
                 return
             }
             if #available(macOS 15.0, *) {
@@ -960,20 +995,20 @@ struct DetailPane: View {
                let s = String(data: pretty, encoding: .utf8) {
                 result = s
             } else {
-                appState.showToast("不是有效的 JSON")
+                vm.showToast("不是有效的 JSON")
                 return
             }
         case "urldecode":
             if let s = original.removingPercentEncoding {
                 result = s
             } else {
-                appState.showToast("不是有效的 URL 编码")
+                vm.showToast("不是有效的 URL 编码")
                 return
             }
         case "timestamp":
             let digits = original.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !digits.isEmpty, digits.allSatisfy({ $0 >= "0" && $0 <= "9" }) else {
-                appState.showToast("内容不是纯数字时间戳")
+                vm.showToast("内容不是纯数字时间戳")
                 return
             }
             let interval: TimeInterval
@@ -990,7 +1025,7 @@ struct DetailPane: View {
             if let data = Data(base64Encoded: trimmed), let s = String(data: data, encoding: .utf8) {
                 result = s
             } else {
-                appState.showToast("不是有效的 Base64（或不是 UTF-8 文本）")
+                vm.showToast("不是有效的 Base64（或不是 UTF-8 文本）")
                 return
             }
         case "upper":
@@ -1019,7 +1054,7 @@ struct DetailPane: View {
     private func copyDisplayed(_ item: ClipItem) {
         if item.kind == .text, let t = vm.detailTransformed {
             ClipboardWriter.writeText(t)
-            appState.showToast("已复制处理结果")
+            vm.showToast("已复制处理结果")
         } else {
             actions.activate(item, paste: false)
         }
@@ -1028,14 +1063,7 @@ struct DetailPane: View {
     /// 粘贴按钮：文本有转换结果时直接粘贴转换后的文本
     private func pasteDisplayed(_ item: ClipItem) {
         if item.kind == .text, let t = vm.detailTransformed {
-            ClipboardWriter.writeText(t)
-            actions.hidePanel()
-            let settings = appState.settings
-            if settings.autoPaste, AutoPaste.isProcessTrusted(prompt: false) {
-                AutoPaste.postCommandV(delayMs: settings.autoPasteDelayMs)
-            } else {
-                appState.showToast("已复制处理结果")
-            }
+            actions.activateText(t, for: item, paste: appState.settings.autoPaste)
         } else {
             actions.activate(item, paste: appState.settings.autoPaste)
         }
@@ -1066,8 +1094,7 @@ struct DetailPane: View {
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
-                        .background(Theme.card, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.line, lineWidth: 0.5))
+                        .glassCard(cornerRadius: 8, showsShadow: false)
                     }
                     .buttonStyle(.plain)
                 }

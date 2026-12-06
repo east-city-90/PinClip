@@ -109,17 +109,29 @@ final class PanelController: NSObject, NSWindowDelegate, PanelActions {
 
     func activate(_ item: ClipItem, paste: Bool) {
         ClipboardWriter.writeItem(item)
+        finishActivate(item, paste: paste)
+    }
+
+    func activateText(_ text: String, for item: ClipItem, paste: Bool) {
+        ClipboardWriter.writeText(text)
+        finishActivate(item, paste: paste, fallbackToast: "已复制处理结果")
+    }
+
+    private func finishActivate(_ item: ClipItem, paste: Bool, fallbackToast: String? = nil) {
         store?.bump(id: item.id)
         hidePanel()
 
         let settings = settingsStore.settings
-        guard paste, settings.autoPaste else { return }
+        guard paste, settings.autoPaste else {
+            if let fallbackToast { appState?.showToast(fallbackToast) }
+            return
+        }
         if AutoPaste.isProcessTrusted(prompt: false) {
             AutoPaste.postCommandV(delayMs: settings.autoPasteDelayMs)
         } else {
             // 未授权：首次触发系统授权引导，此后仅复制
             AutoPaste.isProcessTrusted(prompt: true)
-            appState?.showToast("已复制 · 授予辅助功能权限后可自动粘贴")
+            appState?.showToast(fallbackToast ?? "已复制 · 授予辅助功能权限后可自动粘贴")
         }
     }
 
@@ -135,6 +147,17 @@ final class PanelController: NSObject, NSWindowDelegate, PanelActions {
     }
 
     func delete(_ item: ClipItem) {
+        // 删除当前选中项时先选中相邻项：否则数据刷新后详情区会短暂/长期空白，
+        // 用户还要再按一次方向键才能继续操作。
+        if panelVM.selectedID == item.id {
+            let ordered = panelVM.orderedItems
+            if let index = ordered.firstIndex(where: { $0.id == item.id }) {
+                let neighbor = ordered.indices.contains(index + 1)
+                    ? ordered[index + 1]
+                    : (index > 0 ? ordered[index - 1] : nil)
+                panelVM.selectedID = neighbor?.id
+            }
+        }
         store?.delete(id: item.id)
     }
 
@@ -184,7 +207,7 @@ struct PanelRootView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .glassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .glassSurface(in: RoundedRectangle(cornerRadius: 20, style: .continuous), tint: Theme.glassVeil)
         .tint(Theme.accent)
     }
 }

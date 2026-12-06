@@ -442,8 +442,8 @@ private struct DelayHUDView: View {
         }
         .padding(16)
         .frame(width: 240, height: 84)
-        .background(RoundedRectangle(cornerRadius: 12).fill(.regularMaterial))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(nsColor: .separatorColor), lineWidth: 0.5))
+        .glassSurface(in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .shadow(color: .black.opacity(0.18), radius: 18, y: 6)
         .task {
             while remaining > 0 {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)

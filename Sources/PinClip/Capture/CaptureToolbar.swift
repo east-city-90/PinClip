@@ -44,7 +44,7 @@ struct CaptureToolbar: View {
 
     private var divider: some View {
         Rectangle()
-            .fill(Color(nsColor: .separatorColor))
+            .fill(Theme.glassLine)
             .frame(width: 1, height: 18)
     }
 

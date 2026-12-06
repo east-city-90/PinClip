@@ -110,6 +110,8 @@ final class AndroidSyncService {
                 consecutiveErrors = 0
                 lastSeq = r.seq
                 guard r.changed, let text = r.text, !text.isEmpty else { continue }
+                // 只推进 seq、不入库：关闭同步期间的变化不能被下次开启时“补录”
+                guard appState?.settings.androidSyncEnabled == true else { continue }
                 // 暂停记录时，Android 方向同样不入库（双向同步尊重暂停开关）
                 guard appState?.settings.paused != true else { continue }
                 // 与剪贴板监听同一套隐私过滤（此前手机来的文本绕过了敏感内容检测）

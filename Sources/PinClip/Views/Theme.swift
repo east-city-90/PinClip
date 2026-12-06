@@ -61,6 +61,32 @@ enum Theme {
     /// 弹层毛玻璃基底（94% 亮 / 96% 暗）
     static let popTint = magAlpha(0.94, 0.96, base: "#ffffff", darkHex: "#26262b")
 
+    // MARK: - 玻璃表面（Liquid Glass 设计语言）
+
+    /// 玻璃窗底的轻染色：亮色微提亮、暗色略压暗，保证桌面内容透上来的同时文字可读
+    static let glassVeil = magAlpha(0.10, 0.28, base: "#ffffff", darkHex: "#0a0a0f")
+    /// 内容卡片（设置卡片 / 文件行 / 引导卡）
+    static let glassCardTint = magAlpha(0.32, 0.34, base: "#ffffff", darkHex: "#1b1b21")
+    /// 控件胶囊（搜索框 / 按钮 / 键帽）
+    static let glassChipTint = magAlpha(0.48, 0.46, base: "#ffffff", darkHex: "#26262e")
+    /// 列表行悬停 / 选中（半透明叠色，不遮住后方玻璃）
+    static let glassHover = magAlpha(0.26, 0.14, base: "#ffffff", darkHex: "#ffffff")
+    static let glassSelected = magAlpha(0.78, 0.38, base: "#e9e8ff", darkHex: "#6c72b8")
+    /// 详情区/底栏的细微分层
+    static let glassPaneTint = magAlpha(0.18, 0.16, base: "#ffffff", darkHex: "#ffffff")
+    static let glassFooterTint = magAlpha(0.22, 0.16, base: "#ffffff", darkHex: "#000000")
+    static let glassSidebarTint = magAlpha(0.05, 0.07, base: "#000000", darkHex: "#ffffff")
+    /// 玻璃发丝分隔线
+    static let glassLine = magAlpha(0.20, 0.14, base: "#18181b", darkHex: "#ffffff")
+    /// 边缘高光：上缘受光、下缘收暗，模拟玻璃厚度
+    static let glassEdgeTop = magAlpha(0.72, 0.30, base: "#ffffff", darkHex: "#ffffff")
+    static let glassEdgeBottom = magAlpha(0.10, 0.32, base: "#000000", darkHex: "#000000")
+    static let glassRim = LinearGradient(
+        colors: [glassEdgeTop, glassEdgeBottom],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+    )
+
     // MARK: - 文字 5 级灰阶
 
     static let fg = mag("#1c1c21", "#ededf1")

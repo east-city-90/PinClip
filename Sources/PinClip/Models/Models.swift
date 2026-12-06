@@ -194,6 +194,4 @@ extension Notification.Name {
     static let pinclipHistoryChanged = Notification.Name("pinclip.history.changed")
     /// 暂停状态变化
     static let pinclipPausedChanged = Notification.Name("pinclip.paused.changed")
-    /// 贴图数量达上限等提示
-    static let pinclipToast = Notification.Name("pinclip.toast")
 }

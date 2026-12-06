@@ -53,22 +53,22 @@ struct SettingsView: View {
         HStack(spacing: 0) {
             sidebar
                 .frame(width: 158)
-                .background(Color(nsColor: .windowBackgroundColor))
-            Divider().overlay(Color(nsColor: .separatorColor))
+                .background(Theme.glassSidebarTint)
+            Divider().overlay(Theme.glassLine)
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .background(Color(nsColor: .windowBackgroundColor))
         }
         .frame(width: 720, height: 520)
+        .background {
+            VisualEffectBackground(material: .underWindowBackground,
+                                   blendingMode: .behindWindow,
+                                   state: .active)
+        }
         .tint(Theme.accent)
         .onAppear {
             vm.autostart = appState.launchManager?.isEnabled ?? false
             vm.excludedText = appState.settings.excludedBundles.joined(separator: "\n")
             appState.refreshPermissions()
-        }
-        .onChange(of: appState.toastText) { _, text in
-            guard let text else { return }
-            vm.showToast(text)
         }
         .overlay(alignment: .bottom) {
             if let toast = vm.toast {
@@ -120,8 +120,8 @@ struct SettingsView: View {
                 }
                 .buttonStyle(.plain)
                 .background(
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(selected ? Theme.sel : Color.clear)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(selected ? Theme.glassSelected : Color.clear)
                 )
                 .padding(.horizontal, 8)
             }
@@ -154,15 +154,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 10) { inner() }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(Theme.card)
-                    .shadow(color: .black.opacity(0.05), radius: 2, y: 1)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(Theme.line2, lineWidth: 0.5)
-            )
+            .glassCard(cornerRadius: 10)
     }
 
     // MARK: 通用
@@ -337,11 +329,11 @@ struct SettingsView: View {
                 .buttonStyle(.bordered)
                 .disabled(appState.androidSync?.connectionState == .connecting)
             }
-            Toggle("双向自动同步（Mac 剪贴板 ⇄ 手机剪贴板，仅文本）", isOn: Binding(
+            Toggle("自动同步（仅文本：Mac → 手机；手机 → 历史）", isOn: Binding(
                 get: { appState.settings.androidSyncEnabled },
                 set: { newValue in appState.updateSettings { $0.androidSyncEnabled = newValue } }
             ))
-            Text("需 ADB 连接（USB 或无线调试）。Mac 复制的文本自动推送到手机剪贴板；手机复制的文本自动进入历史。设备端复用 app-inspector device-helper（零安装）。")
+            Text("需 ADB 连接（USB 或无线调试）。Mac 复制的文本自动推送到手机剪贴板；手机复制的文本自动进入 PinClip 历史，不会覆盖 Mac 当前剪贴板。设备端复用 app-inspector device-helper（零安装）。")
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.muted)
         }
@@ -387,7 +379,7 @@ struct SettingsView: View {
                                 .font(.system(size: 12, weight: .medium).monospaced())
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
-                                .background(Theme.pill, in: RoundedRectangle(cornerRadius: 6))
+                                .glassChip(in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                             Button("录制") { startRecording(action) }
                                 .font(.system(size: 11))
                                 .buttonStyle(.bordered)
@@ -505,7 +497,7 @@ struct SettingsView: View {
                 .frame(height: 100)
                 .scrollContentBackground(.hidden)
                 .padding(6)
-                .background(Theme.pill, in: RoundedRectangle(cornerRadius: 8))
+                .glassChip(in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .onDisappear { syncExcludedBundles() }
             }
         }
