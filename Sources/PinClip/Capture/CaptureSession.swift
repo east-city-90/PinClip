@@ -58,15 +58,19 @@ struct Stroke: Identifiable {
 final class DisplayCaptureState {
     // 会话数据
     let displayID: CGDirectDisplayID
-    let screen: NSScreen
-    let bgImage: CGImage                 // 冻结帧（物理像素）
-    let pixelatedImage: CGImage?         // 马赛克底（预计算）
-    let scale: CGFloat                   // backing scale
-    let bgPointSize: CGSize              // bg 在视图空间的 point 尺寸
-    let snapWindows: [SnapWindow]        // 窗口吸附候选（全局左上原点 point）
-    let isPrimaryInteraction: Bool       // 光标所在屏
-    /// 遮罩窗口 frame 覆盖（标注历史图片时窗口=图片大小，而非整屏；屏坐标系左下原点）
-    let frameOverride: CGRect?
+    let frame: CGRect                    // AppKit 全局坐标，左下原点
+    let topLeft: CGPoint                 // CGWindow 全局坐标，左上原点
+    let bgImage: CGImage
+    let snapWindows: [SnapWindow]
+    var bgPointSize: CGSize { frame.size }
+    // 缩放分辨率下冻结帧的实际像素数可能与 backingScaleFactor 不符。
+    var scale: CGFloat { CGFloat(bgImage.width) / frame.width }
+    private var scaleY: CGFloat { CGFloat(bgImage.height) / frame.height }
+
+    @ObservationIgnored private lazy var mosaic = ImageKit.pixelated(bgImage)
+    var pixelatedImage: CGImage? {
+        tool == .mosaic || strokes.contains(where: { $0.kind == .mosaic }) ? mosaic : nil
+    }
 
     // 状态机
     var phase: Phase = .picking
@@ -106,38 +110,78 @@ final class DisplayCaptureState {
     /// 选区尺寸角标（左上角 W×H，跟随设置，默认关）
     var showBadge: Bool = false
 
-    init(displayID: CGDirectDisplayID, screen: NSScreen, bgImage: CGImage, scale: CGFloat,
-         snapWindows: [SnapWindow], isPrimaryInteraction: Bool, frameOverride: CGRect? = nil) {
+    init(displayID: CGDirectDisplayID, frame: CGRect, primaryMaxY: CGFloat,
+         bgImage: CGImage, snapWindows: [SnapWindow]) {
         self.displayID = displayID
-        self.screen = screen
+        self.frame = frame
+        self.topLeft = CGPoint(x: frame.minX, y: primaryMaxY - frame.maxY)
         self.bgImage = bgImage
-        self.scale = scale
         self.snapWindows = snapWindows
-        self.isPrimaryInteraction = isPrimaryInteraction
-        self.frameOverride = frameOverride
-        self.bgPointSize = CGSize(width: CGFloat(bgImage.width) / scale, height: CGFloat(bgImage.height) / scale)
-        self.pixelatedImage = ImageKit.pixelated(bgImage)
+    }
+
+    func localPoint(fromMouse mouse: CGPoint) -> CGPoint {
+        CGPoint(x: mouse.x - frame.minX, y: frame.maxY - mouse.y)
+    }
+
+    func pixelPoint(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: point.x * scale, y: point.y * scaleY)
+    }
+
+    private func pixelRect(_ rect: CGRect) -> CGRect {
+        let start = pixelPoint(rect.origin)
+        let end = pixelPoint(CGPoint(x: rect.maxX, y: rect.maxY))
+        return CGRect(x: start.x.rounded(), y: start.y.rounded(),
+                      width: end.x.rounded() - start.x.rounded(),
+                      height: end.y.rounded() - start.y.rounded())
+    }
+
+    private var boundsRect: CGRect {
+        CGRect(origin: .zero, size: bgPointSize)
+    }
+
+    private func clampedPoint(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: min(max(point.x, 0), bgPointSize.width),
+                y: min(max(point.y, 0), bgPointSize.height))
+    }
+
+    /// 切换交互屏幕 / 重新框选前清空本屏的上一轮状态
+    func resetInteraction() {
+        phase = .picking
+        selection = nil
+        dragStart = nil
+        editDrag = nil
+        hoverSnap = nil
+        cursorPoint = nil
+        strokes = []
+        activeStroke = nil
+        numberCounter = 1
+        textDraft = nil
+        tool = .none
     }
 
     // MARK: 选区
 
     func beginDrag(at point: CGPoint) {
         guard phase == .picking else { return }
-        dragStart = point
-        selection = CGRect(origin: point, size: .zero)
+        let p = clampedPoint(point)
+        dragStart = p
+        selection = CGRect(origin: p, size: .zero)
     }
 
     func updateDrag(to point: CGPoint, square: Bool = false) {
         guard let start = dragStart else { return }
+        let p = clampedPoint(point)
         var rect = CGRect(
-            x: min(start.x, point.x), y: min(start.y, point.y),
-            width: abs(point.x - start.x), height: abs(point.y - start.y)
+            x: min(start.x, p.x), y: min(start.y, p.y),
+            width: abs(p.x - start.x), height: abs(p.y - start.y)
         )
         // 按住 ⇧：锁定正方形（沿拖拽方向展开）
         if square {
-            let side = max(rect.width, rect.height)
-            let w = point.x >= start.x ? side : -side
-            let h = point.y >= start.y ? side : -side
+            let side = min(max(rect.width, rect.height),
+                           p.x >= start.x ? frame.width - start.x : start.x,
+                           p.y >= start.y ? frame.height - start.y : start.y)
+            let w = p.x >= start.x ? side : -side
+            let h = p.y >= start.y ? side : -side
             rect = CGRect(x: min(start.x, start.x + w), y: min(start.y, start.y + h),
                           width: side, height: side)
         }
@@ -146,39 +190,45 @@ final class DisplayCaptureState {
         if let sel = selection, sel.width > 4, sel.height > 4 { hoverSnap = nil }
     }
 
-    func endDrag(at point: CGPoint) {
-        guard let start = dragStart else { return }
+    func endDrag(at point: CGPoint, square: Bool = false) {
+        guard dragStart != nil else { return }
+        // 先应用最终鼠标位置再清 dragStart（updateDrag 依赖 dragStart 计算起点）
+        updateDrag(to: point, square: square)
         dragStart = nil
-        updateDrag(to: point)
 
         // 微动点击：命中吸附窗口 → 采纳窗口框为选区（出现工具条，可继续标注）；无吸附则取消选区
         if let sel = selection, sel.width < 8, sel.height < 8 {
             if let snap = hoverSnap {
-                selection = snapRectToLocal(snap.rect)
-                phase = .editing
-                tool = .none
-                return
-            } else {
-                selection = nil
-                return
+                let local = clippedLocalRect(snap.rect)
+                if !local.isNull, local.width >= 12, local.height >= 12 {
+                    selection = local
+                    phase = .editing
+                    tool = .none
+                    return
+                }
             }
+            selection = nil
+            return
         }
-        // 最小选区
-        if let sel = selection, sel.width < 12, sel.height < 12 { selection = nil; return }
+        // 保留狭长选区，但不让无法导出的零宽或零高选区进入编辑态。
+        guard let sel = selection, sel.width >= 2, sel.height >= 2,
+              sel.width >= 12 || sel.height >= 12 else {
+            selection = nil
+            return
+        }
         phase = .editing
         tool = .none
     }
 
     /// 全局左上坐标 → 本屏视图局部
-    private func snapRectToLocal(_ rect: CGRect) -> CGRect {
-        let topLeft = ScreenGeometry.screenTopLeft(of: screen)
-        return CGRect(x: rect.minX - topLeft.x, y: rect.minY - topLeft.y,
-                      width: rect.width, height: rect.height)
+    func clippedLocalRect(_ rect: CGRect) -> CGRect {
+        rect.offsetBy(dx: -topLeft.x, dy: -topLeft.y).intersection(boundsRect)
     }
 
-    func pointInView(from globalTopLeft: CGPoint) -> CGPoint {
-        let topLeft = ScreenGeometry.screenTopLeft(of: screen)
-        return CGPoint(x: globalTopLeft.x - topLeft.x, y: globalTopLeft.y - topLeft.y)
+    func snapWindow(at point: CGPoint) -> SnapWindow? {
+        guard boundsRect.contains(point) else { return nil }
+        let global = CGPoint(x: topLeft.x + point.x, y: topLeft.y + point.y)
+        return snapWindows.first { $0.rect.contains(global) }
     }
 
     // MARK: 编辑态选区调整（微信式）
@@ -202,11 +252,13 @@ final class DisplayCaptureState {
     func updateEditDrag(to point: CGPoint) {
         switch editDrag {
         case .move(let origin, let anchor):
+            guard let sel = selection else { return }
             selection?.origin = CGPoint(
-                x: origin.x + (point.x - anchor.x),
-                y: origin.y + (point.y - anchor.y)
+                x: min(max(0, origin.x + point.x - anchor.x), frame.width - sel.width),
+                y: min(max(0, origin.y + point.y - anchor.y), frame.height - sel.height)
             )
         case .resize(let fixed):
+            let point = clampedPoint(point)
             selection = CGRect(
                 x: min(fixed.x, point.x), y: min(fixed.y, point.y),
                 width: abs(point.x - fixed.x), height: abs(point.y - fixed.y)
@@ -218,23 +270,16 @@ final class DisplayCaptureState {
 
     func endEditDrag() {
         if case .resize = editDrag, let sel = selection, sel.width < 12 || sel.height < 12 {
-            selection = CGRect(
-                x: sel.minX, y: sel.minY,
-                width: max(sel.width, 12), height: max(sel.height, 12)
-            )
+            let w = min(max(sel.width, 12), frame.width)
+            let h = min(max(sel.height, 12), frame.height)
+            selection = CGRect(x: min(sel.minX, frame.width - w), y: min(sel.minY, frame.height - h),
+                               width: w, height: h)
         }
         editDrag = nil
     }
 
-    /// 选区外重新框选：清空标注、回到 picking 拖拽流程
     func startReselect(at point: CGPoint) {
-        phase = .picking
-        strokes = []
-        activeStroke = nil
-        numberCounter = 1
-        textDraft = nil
-        tool = .none
-        hoverSnap = nil
+        resetInteraction()
         beginDrag(at: point)
     }
 
@@ -278,7 +323,8 @@ final class DisplayCaptureState {
     /// 选区内的物理像素尺寸提示（如 628×412）
     var sizeHint: String? {
         guard let sel = selection else { return nil }
-        return "\(Int((sel.width * scale).rounded()))×\(Int((sel.height * scale).rounded()))"
+        let pixels = pixelRect(sel)
+        return "\(Int(pixels.width))×\(Int(pixels.height))"
     }
 
     // MARK: 工具条几何（定位与按下命中判定共用同一估算，避免两处漂移）
@@ -327,6 +373,10 @@ final class DisplayCaptureState {
             NSLog("PinClip.capture: export 失败 选区过小 \(sel.size)")
             return nil
         }
+        let pixels = pixelRect(sel)
+        if strokes.isEmpty {
+            return bgImage.cropping(to: pixels)
+        }
         let content = CaptureContentView(
             bg: bgImage,
             pixelated: pixelatedImage,
@@ -337,9 +387,9 @@ final class DisplayCaptureState {
             strokes: strokes,
             activeStroke: nil
         )
+        .scaleEffect(x: pixels.width / sel.width, y: pixels.height / sel.height, anchor: .topLeading)
+        .frame(width: pixels.width, height: pixels.height, alignment: .topLeading)
         let renderer = ImageRenderer(content: content)
-        renderer.scale = scale
-        renderer.proposedSize = ProposedViewSize(sel.size)
         let cg = renderer.cgImage
         if let cg {
             NSLog("PinClip.capture: export OK \(cg.width)×\(cg.height)")
@@ -352,7 +402,6 @@ final class DisplayCaptureState {
     /// 导出选区的全局左上坐标（point，供元数据/保存命名用）
     var selectionGlobalRect: CGRect? {
         guard let sel = selection else { return nil }
-        let topLeft = ScreenGeometry.screenTopLeft(of: screen)
         return CGRect(x: sel.minX + topLeft.x, y: sel.minY + topLeft.y, width: sel.width, height: sel.height)
     }
 }
@@ -384,6 +433,7 @@ struct CaptureContentView: View {
             .frame(width: selection.width, height: selection.height)
             .overlay(alignment: .topLeading) {
                 Image(decorative: bg, scale: scale)
+                    .resizable()
                     .frame(width: bgPointSize.width, height: bgPointSize.height)
                     .offset(x: -selectionOrigin.x, y: -selectionOrigin.y)
             }

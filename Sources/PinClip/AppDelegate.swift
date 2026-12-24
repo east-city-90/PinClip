@@ -397,7 +397,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
 
         case .pin:
-            let outcome = pinController.pin(cgImage: result.image)
+            let outcome = pinController.pin(cgImage: result.image, displayID: result.displayID)
             if outcome == .ok {
                 historyStore.recordImage(png: png, tiff: nil, source: .screenshot, kind: .screenshot)
             }

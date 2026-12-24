@@ -2,25 +2,89 @@ import AppKit
 import SwiftUI
 import Translation
 
+/// 分组和导航索引只在读到新数据时更新。方向键切换不复制列表，也不遍历历史。
+struct HistoryList {
+    struct Row: Identifiable {
+        let id: String
+        let header: String?
+        let item: ClipItem?
+    }
+
+    private(set) var ordered: [ClipItem] = []
+    private(set) var rows: [Row] = []
+    private var positions: [Int64: Int] = [:]
+    private var lastLabel: String?
+    private let pinnedCount: Int
+
+    var pinned: ArraySlice<ClipItem> { ordered.prefix(pinnedCount) }
+    var items: ArraySlice<ClipItem> { ordered.dropFirst(pinnedCount) }
+
+    init(page: HistoryPage = HistoryPage(pinned: [], items: [])) {
+        pinnedCount = page.pinned.count
+        if !page.pinned.isEmpty {
+            rows.append(Row(id: "hdr-pinned", header: "★ 置顶", item: nil))
+            for item in page.pinned { appendItem(item) }
+        }
+        append(page.items)
+    }
+
+    mutating func append(_ items: [ClipItem]) {
+        for item in items where positions[item.id] == nil {
+            let label = Theme.groupLabel(for: item.createdAt)
+            if label != lastLabel {
+                rows.append(Row(id: "hdr-\(item.id)", header: label, item: nil))
+                lastLabel = label
+            }
+            appendItem(item)
+        }
+    }
+
+    private mutating func appendItem(_ item: ClipItem) {
+        positions[item.id] = ordered.count
+        ordered.append(item)
+        rows.append(Row(id: "item-\(item.id)", header: nil, item: item))
+    }
+
+    func item(_ id: Int64?) -> ClipItem? {
+        guard let id, let index = positions[id] else { return nil }
+        return ordered[index]
+    }
+
+    func nearEnd(_ id: Int64?) -> Bool {
+        guard let id, let index = positions[id] else { return false }
+        return ordered.count - index <= 12
+    }
+
+    func movedID(from id: Int64?, by delta: Int) -> Int64? {
+        guard !ordered.isEmpty else { return nil }
+        let index = id.flatMap { positions[$0] } ?? 0
+        return ordered[min(max(0, index + delta), ordered.count - 1)].id
+    }
+}
+
 /// 面板视图模型（@Observable VM 惯例：控件绑定用 Binding(get:set:) 手动构造）
 @MainActor
 @Observable
 final class PanelVM {
-    var pinned: [ClipItem] = []
-    var items: [ClipItem] = []
+    private(set) var list = HistoryList()
+    var pinned: ArraySlice<ClipItem> { list.pinned }
+    var items: ArraySlice<ClipItem> { list.items }
+    @ObservationIgnored private var pageTask: Task<Void, Never>?
     var query = ""
     var filter: HistoryFilter = .all
-    var selectedID: Int64?
+    var selectedID: Int64? {
+        didSet {
+            guard selectedID != oldValue else { return }
+            // 按方向键后立即回车也只能复制当前项，不能沿用前一项的转换结果。
+            detailTransformed = nil
+            detailTransformKey = nil
+            presentTranslation = false
+        }
+    }
     var toast: String?
     var reloadTask: Task<Void, Never>?
     var toastClearTask: Task<Void, Never>?
     var observerTokens: [NSObjectProtocol] = []
-    /// 右侧详情当前条目的来源图标（App 图标 / favicon，异步加载）
-    var detailIcon: NSImage?
-    /// 右侧详情大图（ImageIO 降采样，后台解码）
-    var detailImage: NSImage?
-    /// 列表行缩略图缓存（path → 64px 图，后台解码）
-    var thumbImages: [String: NSImage] = [:]
     /// 文本详情的转换结果（工具行处理后的文本；nil = 未转换）
     var detailTransformed: String?
     /// 当前应用的转换名（用于工具行高亮）
@@ -39,15 +103,9 @@ final class PanelVM {
         self.appState = appState
     }
 
-    /// 展示顺序（置顶在前）用于 ↑↓ 导航
-    var orderedItems: [ClipItem] { pinned + items }
-
-    var selectedItem: ClipItem? {
-        orderedItems.first { $0.id == selectedID }
-    }
+    var selectedItem: ClipItem? { list.item(selectedID) }
 
     /// 默认选中最新复制的普通条目；没有普通条目时才回退到置顶条目。
-    /// 不能直接用 orderedItems.first——它会把置顶区第一条当成默认选中项。
     private var defaultSelectionID: Int64? {
         items.first?.id ?? pinned.first?.id
     }
@@ -62,34 +120,31 @@ final class PanelVM {
 
     func reload() {
         guard let store else { return }
+        reloadTask?.cancel()
+        reloadTask = nil
+        pageTask?.cancel()
+        pageTask = nil
         let page = store.page(query: query, kind: filter)
-        pinned = page.pinned
-        items = page.items
+        list = HistoryList(page: page)
         hasMore = page.hasMore
         loadingMore = false
-        if selectedID == nil || !orderedItems.contains(where: { $0.id == selectedID }) {
-            selectedID = defaultSelectionID
-        }
+        if selectedItem == nil { selectedID = defaultSelectionID }
     }
 
-    func reloadPreservingSelection() {
-        let keep = selectedID
-        reload()
-        // reload 已把失效的 selectedID 换成 fallback；这里不能再无条件写回旧 id，
-        // 否则删除/保留策略清掉当前条目后，详情区会一直停在空选中态。
-        if let keep, orderedItems.contains(where: { $0.id == keep }) {
-            selectedID = keep
-        }
-    }
-
-    /// 滚动到底部时增量加载更早条目
+    /// 较早的记录在后台读取。搜索或刷新后忽略旧分页结果。
     func loadMore() {
-        guard hasMore, !loadingMore, let store else { return }
+        guard hasMore, !loadingMore, reloadTask == nil, let store else { return }
         loadingMore = true
-        let page = store.page(query: query, kind: filter, offset: items.count)
-        items += page.items
-        hasMore = page.hasMore
-        loadingMore = false
+        let offset = items.count
+        let revision = store.revision
+        pageTask = Task { [weak self, query, filter] in
+            let page = await store.nextPage(query: query, kind: filter, offset: offset)
+            guard let self, !Task.isCancelled else { return }
+            self.loadingMore = false
+            guard store.revision == revision, self.query == query, self.filter == filter else { return }
+            self.list.append(page.items)
+            self.hasMore = page.hasMore
+        }
     }
 
     func debounceReload() {
@@ -103,11 +158,9 @@ final class PanelVM {
     }
 
     func moveSelection(_ delta: Int) {
-        let list = orderedItems
-        guard !list.isEmpty else { return }
-        let current = list.firstIndex { $0.id == selectedID } ?? 0
-        let next = max(0, min(list.count - 1, current + delta))
-        selectedID = list[next].id
+        let next = list.movedID(from: selectedID, by: delta)
+        if next != selectedID { selectedID = next }
+        if delta > 0, hasMore, list.nearEnd(next) { loadMore() }
     }
 
     func showToast(_ text: String) {
@@ -137,7 +190,7 @@ struct HistoryPanelView: View {
                 masterList
                     .frame(width: 264)
                 Divider().overlay(Theme.glassLine)
-                DetailPane(item: vm.selectedItem, appState: appState, actions: actions, vm: vm)
+                SelectedDetail(appState: appState, actions: actions, vm: vm)
             }
             footerHints
         }
@@ -161,7 +214,6 @@ struct HistoryPanelView: View {
             vm.observerTokens.forEach { NotificationCenter.default.removeObserver($0) }
             vm.observerTokens.removeAll()
         }
-        .onChange(of: vm.store?.revision ?? 0) { _, _ in vm.reloadPreservingSelection() }
     }
 
     // MARK: 顶栏（44px：搜索 / 分段过滤）
@@ -266,43 +318,16 @@ struct HistoryPanelView: View {
 
     // MARK: 左侧：摘要列表（ScrollView + 显式手势；List 的 selection 会与行手势冲突）
 
-    /// 列表行模型：分组微标签 / 条目行
-    private struct ListRow: Identifiable {
-        let id: String
-        let header: String?
-        let item: ClipItem?
-    }
-
-    private var listRows: [ListRow] {
-        var rows: [ListRow] = []
-        if !vm.pinned.isEmpty {
-            rows.append(ListRow(id: "hdr-pinned", header: "★ 置顶", item: nil))
-            for item in vm.pinned {
-                rows.append(ListRow(id: "p-\(item.id)", header: nil, item: item))
-            }
-        }
-        var lastLabel: String?
-        for (idx, item) in vm.items.enumerated() {
-            let label = Theme.groupLabel(for: item.createdAt)
-            if label != lastLabel {
-                rows.append(ListRow(id: "hdr-\(idx)-\(label)", header: label, item: nil))
-                lastLabel = label
-            }
-            rows.append(ListRow(id: "i-\(item.id)", header: nil, item: item))
-        }
-        return rows
-    }
-
     @ViewBuilder
     private var masterList: some View {
-        if vm.orderedItems.isEmpty {
+        if vm.list.rows.isEmpty {
             emptyListState
         } else {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
                         Color.clear.frame(height: 0).id("list-top")
-                        ForEach(listRows) { row in
+                        ForEach(vm.list.rows) { row in
                             Group {
                                 if let header = row.header {
                                     SectionHeader(title: header)
@@ -334,12 +359,8 @@ struct HistoryPanelView: View {
                     proxy.scrollTo("list-top", anchor: .top)
                 }
                 .onChange(of: vm.selectedID) { _, newID in
-                    // 键盘 ↑↓ 导航时保持选中行可见：行视图的显式 id 是 "p-/i-" 前缀字符串，
-                    // 直接传 Int64 的 selectedID 匹配不到任何行（此前列表不滚动的根因）；
-                    // 不带 anchor = 最小滚动，仅当选中行不在可视区时才移动（对齐原生 List 行为）
-                    guard let id = newID else { return }
-                    let rowID = vm.pinned.contains(where: { $0.id == id }) ? "p-\(id)" : "i-\(id)"
-                    proxy.scrollTo(rowID)
+                    // 不指定 anchor，只在选中项离开可视区时滚动。
+                    if let id = newID { proxy.scrollTo("item-\(id)") }
                 }
             }
         }
@@ -479,7 +500,7 @@ struct HistoryPanelView: View {
     private func observeNotifications() {
         let center = NotificationCenter.default
         vm.observerTokens.append(center.addObserver(forName: .pinclipHistoryChanged, object: nil, queue: .main) { _ in
-            Task { @MainActor in vm.reloadPreservingSelection() }
+            Task { @MainActor in vm.reload() }
         })
         vm.observerTokens.append(center.addObserver(forName: .pinclipPanelShown, object: nil, queue: .main) { _ in
             Task { @MainActor in
@@ -585,6 +606,7 @@ private struct CompactRow: View {
     let item: ClipItem
 
     @State private var hovering = false
+    @State private var thumbnail: NSImage?
 
     private var selected: Bool { vm.selectedID == item.id }
 
@@ -614,10 +636,14 @@ private struct CompactRow: View {
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.12), value: hovering)
         .task(id: item.id) {
-            // 缩略图后台解码（64px ImageIO 降采样 + NSCache），行渲染零解码
-            if let path = item.displayImagePath, vm.thumbImages[path] == nil {
-                vm.thumbImages[path] = await ImageCache.loadThumb(path: path)
+            guard let original = item.displayImagePath else { return }
+            // 优先读入库时生成的小图，旧记录缩略图丢失时回退原文件。
+            let path = item.thumbPath ?? original
+            var image = await ImageCache.loadThumb(path: path)
+            if image == nil, path != original, !Task.isCancelled {
+                image = await ImageCache.loadThumb(path: original)
             }
+            if !Task.isCancelled { thumbnail = image }
         }
         // 点已选中的行 = 直接粘贴；点未选中的行 = 选中查看详情（再点一次或回车即粘贴）
         .onTapGesture {
@@ -633,7 +659,7 @@ private struct CompactRow: View {
     /// 图片行缩略图（图片/截图/单个图片文件统一走真实缩略图）
     @ViewBuilder
     private var rowLeading: some View {
-        if let path = item.displayImagePath, let thumb = vm.thumbImages[path] {
+        if let thumb = thumbnail {
             Image(nsImage: thumb)
                 .resizable()
                 .scaledToFill()
@@ -651,7 +677,7 @@ private struct CompactRow: View {
     private var previewLine: some View {
         switch item.kind {
         case .text:
-            Text(item.textContent?.replacingOccurrences(of: "\n", with: " ") ?? "")
+            Text(verbatim: item.listPreview)
         case .image:
             Text("图片")
         case .screenshot:
@@ -660,7 +686,7 @@ private struct CompactRow: View {
             if let imagePath = item.imageFilePath {
                 Text((imagePath as NSString).lastPathComponent)
             } else {
-                Text(item.textContent?.split(separator: "\n").first.map(String.init) ?? "文件")
+                Text(verbatim: item.listPreview)
             }
         }
     }
@@ -687,8 +713,26 @@ private struct CompactRow: View {
 
 // MARK: - 右侧详情：内容优先，操作按钮与元信息在底部
 
+private struct SelectedDetail: View {
+    let appState: AppState
+    let actions: any PanelActions
+    let vm: PanelVM
+
+    var body: some View {
+        DetailPane(item: vm.selectedItem, appState: appState, actions: actions, vm: vm)
+            .id(vm.selectedID)
+    }
+}
+
 /// 详情面板：主体内容（大图/全文/文件清单）占据上部主要空间，底部为操作按钮 + 元信息
 struct DetailPane: View {
+    @State private var detailImage: NSImage?
+    @State private var detailIcon: NSImage?
+    @State private var hints: Set<String> = []
+    @State private var characterCount: Int?
+    @State private var paths: [String] = []
+    @State private var expanded = false
+
     let item: ClipItem?
     let appState: AppState
     let actions: any PanelActions
@@ -703,18 +747,28 @@ struct DetailPane: View {
                     footer(for: item)           // 操作按钮 + 元信息
                 }
                 .task(id: item.id) {
-                    vm.detailIcon = nil
-                    vm.detailTransformed = nil
-                    vm.detailTransformKey = nil
-                    vm.detailImage = nil
-                    // 大图优先（降采样后台解码），再补来源图标
+                    // 连按方向键只显示轻量预览，停下来后再解码、统计和检测格式。
+                    try? await Task.sleep(for: .milliseconds(80))
+                    guard !Task.isCancelled else { return }
                     if let path = item.displayImagePath {
-                        vm.detailImage = await ImageCache.loadDetail(path: path)
+                        let image = await ImageCache.loadDetail(path: path)
+                        guard !Task.isCancelled else { return }
+                        detailImage = image
+                    } else if let text = item.textContent {
+                        if item.kind == .files {
+                            let files = await Self.filePaths(text)
+                            guard !Task.isCancelled else { return }
+                            paths = files
+                        } else {
+                            let info = await Self.textInfo(text, count: item.charCount)
+                            guard !Task.isCancelled else { return }
+                            hints = info.hints
+                            characterCount = info.count
+                        }
                     }
-                    vm.detailIcon = await FaviconService.icon(
-                        for: item,
-                        allowNetwork: appState.settings.webFaviconEnabled
-                    )
+                    let icon = await FaviconService.icon(for: item, allowNetwork: appState.settings.webFaviconEnabled)
+                    guard !Task.isCancelled else { return }
+                    detailIcon = icon
                 }
                 .modifier(TranslationPresentationModifier(
                     isPresented: Binding(
@@ -772,11 +826,11 @@ struct DetailPane: View {
                 }
             }
             HStack(spacing: 6) {
-                SourceIconView(image: vm.detailIcon, fallbackText: String(Theme.appName(item).prefix(1)))
+                SourceIconView(image: detailIcon, fallbackText: String(Theme.appName(item).prefix(1)))
                 MetaLine(parts: [
                     Theme.appName(item),
                     FaviconService.hostDisplay(item.sourceURL),
-                    Theme.sizeDescription(item),
+                    Theme.sizeDescription(item, characterCount: characterCount, fileCount: paths.count),
                     Theme.fullString(item.createdAt),
                     item.hitCount > 1 ? "×\(item.hitCount)" : nil,
                     item.pinned ? "📌 已置顶" : nil,
@@ -824,7 +878,7 @@ struct DetailPane: View {
             case .text:
                 textContent(for: item)
             case .files:
-                filesContent(for: item)
+                filesContent
             default:
                 imageContent(for: item)
             }
@@ -834,8 +888,9 @@ struct DetailPane: View {
     /// 图片：撑满可用空间的大图预览（后台降采样解码，加载中显示占位）
     @ViewBuilder
     private func imageContent(for item: ClipItem) -> some View {
-        if item.displayImagePath != nil {
-            if let image = vm.detailImage {
+        if let path = item.displayImagePath {
+            if let image = detailImage ?? ImageCache.cachedDetail(path)
+                ?? ImageCache.cachedThumb(item.thumbPath ?? path) {
                 Image(nsImage: image)
                     .resizable()
                     .scaledToFit()
@@ -856,18 +911,32 @@ struct DetailPane: View {
         }
     }
 
-    /// 文本：工具行（一键处理）+ 全文可选复制
+    /// 仅限制初始排版，工具、复制和粘贴始终处理完整内容。
     private func textContent(for item: ClipItem) -> some View {
-        VStack(spacing: 0) {
+        let text = vm.detailTransformed ?? item.textContent ?? ""
+        let preview = expanded ? text[...] : text.prefix(1024)
+        return VStack(spacing: 0) {
             toolRow(for: item)
             ScrollView {
-                Text(vm.detailTransformed ?? item.textContent ?? "")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.fg)
-                    .lineSpacing(3)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(16)
+                VStack(alignment: .leading, spacing: 10) {
+                    if preview.endIndex != text.endIndex {
+                        HStack {
+                            Text("仅预览前 1,024 字，复制和粘贴使用全文")
+                                .foregroundStyle(Theme.muted)
+                            Spacer()
+                            Button("展开全文") { expanded = true }
+                                .buttonStyle(.link)
+                        }
+                        .font(.system(size: 11))
+                    }
+                    Text(verbatim: String(preview))
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.fg)
+                        .lineSpacing(3)
+                        .textSelection(.enabled)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
             }
             .scrollIndicators(.never)
         }
@@ -875,8 +944,7 @@ struct DetailPane: View {
 
     /// 文本工具行：流式布局自动换行（此前横向滚动 + 无滚动条，末尾按钮被裁切且无任何可滚提示）
     private func toolRow(for item: ClipItem) -> some View {
-        let hints = Self.hintKeys(for: item.textContent ?? "")
-        return FlowLayout(spacing: 6) {
+        FlowLayout(spacing: 6) {
             ForEach(Self.tools, id: \.key) { tool in
                 let applied = vm.detailTransformKey == tool.key
                 let hinted = hints.contains(tool.key) && !applied
@@ -945,8 +1013,18 @@ struct DetailPane: View {
         TextTool(key: "translation", title: "翻译"),
     ]
 
+    private nonisolated static func filePaths(_ text: String) async -> [String] {
+        text.split(separator: "\n").map(String.init)
+    }
+
+    private nonisolated static func textInfo(_ text: String, count: Int?) async -> (hints: Set<String>, count: Int) {
+        // 大段日志或 JSON 不做自动解析，用户仍可主动使用所有工具。
+        let hints: Set<String> = text.utf8.count <= 32_768 ? hintKeys(for: text) : []
+        return (hints, count ?? text.count)
+    }
+
     /// 智能提示：内容形态匹配的工具加强调点
-    private static func hintKeys(for text: String) -> Set<String> {
+    private nonisolated static func hintKeys(for text: String) -> Set<String> {
         var hints = Set<String>()
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return hints }
@@ -1079,10 +1157,9 @@ struct DetailPane: View {
     }
 
     /// 文件：路径清单，点击在访达中显示
-    private func filesContent(for item: ClipItem) -> some View {
+    private var filesContent: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 6) {
-                let paths = item.textContent?.split(separator: "\n").map(String.init) ?? []
+            LazyVStack(alignment: .leading, spacing: 6) {
                 ForEach(paths, id: \.self) { path in
                     Button {
                         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
@@ -1107,9 +1184,13 @@ struct DetailPane: View {
                     }
                     .buttonStyle(.plain)
                 }
-                Text("点击条目在访达中显示文件")
-                    .font(.system(size: 10))
-                    .foregroundStyle(Theme.faint)
+                if paths.isEmpty {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Text("点击条目在访达中显示文件")
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.faint)
+                }
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)

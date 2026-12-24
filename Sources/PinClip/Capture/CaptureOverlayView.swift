@@ -10,6 +10,7 @@ struct CaptureOverlayView: View {
         ZStack(alignment: .topLeading) {
             // 冻结帧背景
             Image(decorative: state.bgImage, scale: state.scale)
+                .resizable()
                 .frame(width: state.bgPointSize.width, height: state.bgPointSize.height)
 
             maskView
@@ -67,7 +68,7 @@ struct CaptureOverlayView: View {
             case .active(let location):
                 if state.phase == .picking {
                     if state.dragStart == nil {
-                        state.hoverSnap = topSnapWindow(containing: location)
+                        state.hoverSnap = state.snapWindow(at: location)
                     }
                     state.cursorPoint = location
                 }
@@ -84,7 +85,7 @@ struct CaptureOverlayView: View {
                 state.cursorColorHex = nil
                 return
             }
-            let pixel = CGPoint(x: cp.x * state.scale, y: cp.y * state.scale)
+            let pixel = state.pixelPoint(cp)
             state.cursorColorHex = ImageKit.sampleColor(of: state.bgImage, atPixel: pixel)
         }
     }
@@ -113,6 +114,8 @@ struct CaptureOverlayView: View {
                 switch state.phase {
                 case .picking:
                     if state.dragStart == nil {
+                        controller.activate(state)
+                        state.hoverSnap = state.snapWindow(at: value.startLocation)
                         state.beginDrag(at: value.startLocation)
                     }
                     // 按住 ⇧ 锁定正方形
@@ -143,12 +146,13 @@ struct CaptureOverlayView: View {
             .onEnded { value in
                 switch state.phase {
                 case .picking:
-                    state.endDrag(at: value.location)
+                    state.endDrag(at: value.location, square: NSEvent.modifierFlags.contains(.shift))
                 case .editing:
                     if state.editDrag != nil {
+                        state.updateEditDrag(to: value.location)
                         state.endEditDrag()
                     } else if state.dragStart != nil {
-                        state.endDrag(at: value.location)
+                        state.endDrag(at: value.location, square: NSEvent.modifierFlags.contains(.shift))
                     } else {
                         finishActiveStroke(at: value.location, moved: abs(value.translation.width) + abs(value.translation.height))
                     }
@@ -179,7 +183,7 @@ struct CaptureOverlayView: View {
     }
 
     private func snapHighlight(_ snap: SnapWindow) -> some View {
-        let local = state.pointInView(from: CGPoint(x: snap.rect.minX, y: snap.rect.minY))
+        let local = state.clippedLocalRect(snap.rect)
         return ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: 2)
                 .fill(Color.white.opacity(0.08))
@@ -190,10 +194,11 @@ struct CaptureOverlayView: View {
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 4))
-                .offset(x: local.x, y: max(local.y - 22, 0))
+                .lineLimit(1)
+                .offset(y: local.minY >= 22 ? -22 : 0)
         }
-        .frame(width: snap.rect.width, height: snap.rect.height)
-        .offset(x: local.x, y: local.y)
+        .frame(width: local.width, height: local.height)
+        .offset(x: local.minX, y: local.minY)
     }
 
     private func sizeBadge(_ hint: String, at sel: CGRect) -> some View {
@@ -299,18 +304,6 @@ struct CaptureOverlayView: View {
         state.commitTextDraft()
     }
 
-    // MARK: 窗口吸附
-
-    private func topSnapWindow(containing point: CGPoint) -> SnapWindow? {
-        for snap in state.snapWindows {
-            let local = state.pointInView(from: CGPoint(x: snap.rect.minX, y: snap.rect.minY))
-            let rect = CGRect(origin: local, size: snap.rect.size)
-            if rect.contains(point) {
-                return snap
-            }
-        }
-        return nil
-    }
 }
 
 // MARK: - 放大镜（选区悬停/拖拽时的像素级放大 + 坐标/颜色提示）
@@ -377,7 +370,8 @@ struct MagnifierView: View {
     }
 
     private var labelText: String {
-        let px = Int(at.x * state.scale), py = Int(at.y * state.scale)
+        let point = state.pixelPoint(at)
+        let px = Int(point.x), py = Int(point.y)
         if let hex = state.cursorColorHex {
             return "\(px), \(py) · \(hex)"
         }

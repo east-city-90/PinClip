@@ -145,24 +145,24 @@ enum Theme {
 
     // MARK: - 时间与分组
 
-    static func timeString(_ date: Date) -> String {
+    private static let clockFormat: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "HH:mm"
-        return f.string(from: date)
-    }
+        return f
+    }()
 
-    /// 列表时间：今天显示 HH:mm，非今天补日期（等宽数字由调用方加 monospacedDigit）
-    static func listTime(_ date: Date) -> String {
-        if Calendar.current.isDateInToday(date) { return timeString(date) }
+    private static let dateTimeFormat: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "MM-dd HH:mm"
-        return f.string(from: date)
+        return f
+    }()
+
+    static func listTime(_ date: Date) -> String {
+        Calendar.current.isDateInToday(date) ? clockFormat.string(from: date) : fullString(date)
     }
 
     static func fullString(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.dateFormat = "MM-dd HH:mm"
-        return f.string(from: date)
+        dateTimeFormat.string(from: date)
     }
 
     static func groupLabel(for date: Date, now: Date = Date()) -> String {
@@ -198,18 +198,17 @@ enum Theme {
     }
 
     /// 条目尺寸/字数描述
-    static func sizeDescription(_ item: ClipItem) -> String {
+    static func sizeDescription(_ item: ClipItem, characterCount: Int?, fileCount: Int) -> String {
         switch item.kind {
         case .image, .screenshot:
             if let w = item.width, let h = item.height { return "\(w)×\(h)" }
             return "图片"
         case .text:
-            if let n = item.charCount { return "\(n) 字" }
+            if let n = item.charCount ?? characterCount { return "\(n) 字" }
             return "文本"
         case .files:
-            guard let text = item.textContent else { return "文件" }
-            let count = text.split(separator: "\n").count
-            return count > 1 ? "\(count) 个文件" : "1 个文件"
+            if item.imageFilePath != nil { return "1 个文件" }
+            return fileCount > 0 ? "\(fileCount) 个文件" : "文件"
         }
     }
 }

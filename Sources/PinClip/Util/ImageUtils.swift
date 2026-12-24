@@ -48,7 +48,7 @@ enum ImageKit {
               )
         else { return nil }
         // 把图像画成"目标像素落在 (0,0)"：top-left 像素 (x,y) 映射到 ctx 点 (minX+x, maxY-y)
-        let rect = CGRect(x: -p.x, y: p.y - CGFloat(image.height),
+        let rect = CGRect(x: -floor(p.x), y: floor(p.y) + 1 - CGFloat(image.height),
                           width: CGFloat(image.width), height: CGFloat(image.height))
         ctx.draw(image, in: rect)
         guard let data = ctx.data else { return nil }

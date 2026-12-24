@@ -35,6 +35,16 @@ struct ClipItem: Identifiable, Sendable, Hashable {
     let createdAt: Date
     let charCount: Int?
 
+    /// 限制单行排版和去换行的开销，复制、粘贴始终使用原文。
+    var listPreview: String {
+        guard let textContent else { return kind.displayName }
+        let prefix = textContent.prefix(160)
+        if kind == .files {
+            return prefix.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? "文件"
+        }
+        return String(prefix).replacingOccurrences(of: "\n", with: " ")
+    }
+
     /// 单个图片文件的 files 条目 → 该文件路径（其余情况为 nil）
     var imageFilePath: String? {
         guard kind == .files, let text = textContent, !text.contains("\n") else { return nil }

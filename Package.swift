@@ -11,6 +11,7 @@ let package = Package(
             resources: [
                 .copy("Resources/AndroidSync")
             ]
-        )
+        ),
+        .testTarget(name: "PinClipTests", dependencies: ["PinClip"])
     ]
 )

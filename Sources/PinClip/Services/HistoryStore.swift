@@ -16,24 +16,24 @@ final class HistoryStore {
     private var settingsProvider: () -> AppSettings
     private var retentionTimer: Timer?
 
-    init(settingsProvider: @escaping () -> AppSettings) {
+    init(databaseURL: URL = Paths.dbURL, settingsProvider: @escaping () -> AppSettings) {
         self.settingsProvider = settingsProvider
         var opened: Database?
         do {
-            opened = try Database(url: Paths.dbURL)
+            opened = try Database(url: databaseURL)
         } catch {
             // 库打不开（损坏/磁盘错误）：把旧库文件整体挪开保留现场，重建新库；
             // 仍失败则降级内存库——绝不让应用在启动时崩溃循环
             let fm = FileManager.default
             let stamp = Int(Date().timeIntervalSince1970)
             for suffix in ["", "-wal", "-shm"] {
-                let f = Paths.dbURL.path + suffix
+                let f = databaseURL.path + suffix
                 if fm.fileExists(atPath: f) {
                     try? fm.moveItem(atPath: f, toPath: f + ".corrupt-\(stamp)")
                 }
             }
             do {
-                opened = try Database(url: Paths.dbURL)
+                opened = try Database(url: databaseURL)
                 NSLog("PinClip: 历史库已重建（旧库备份为 .corrupt-\(stamp)）")
             } catch {
                 NSLog("PinClip: 历史库重建失败 \(error)，降级为内存库")
@@ -51,7 +51,7 @@ final class HistoryStore {
 
     // MARK: - 写入（剪贴板监听/截图流程调用）
 
-    static let columns = "id, kind, text_content, media_path, thumb_path, source_app, source_name, width, height, pinned, hit_count, created_at, source_url"
+    nonisolated static let columns = "id, kind, text_content, media_path, thumb_path, source_app, source_name, width, height, pinned, hit_count, created_at, source_url"
 
     /// 文本入库；命中去重则旧条目前移 + hit_count+1。返回是否写入。
     @discardableResult
@@ -133,10 +133,14 @@ final class HistoryStore {
 
     // MARK: - 读取（面板）
 
-    /// 分页读取：pinned 全量 + 未置顶 limit 条（offset 翻页）。hasMore=后面还有更早条目。
+    nonisolated func nextPage(query: String, kind: HistoryFilter, offset: Int) async -> HistoryPage {
+        page(query: query, kind: kind, offset: offset)
+    }
+
+    /// 分页读取：仅首页包含全部置顶记录，每页另取未置顶 limit 条（offset 翻页）。hasMore=后面还有更早条目。
     /// 搜索匹配 text_content / 来源应用名 / 来源 URL——图片条目 text_content 为空，
     /// 只靠 text_content 会把图片全部排除（v0.1.x 的缺陷）。
-    func page(query: String, kind: HistoryFilter, limit: Int = 200, offset: Int = 0) -> HistoryPage {
+    nonisolated func page(query: String, kind: HistoryFilter, limit: Int = 200, offset: Int = 0) -> HistoryPage {
         var conditions: [String] = []
         var binds: [SQLValue] = []
         if kind == .image {
@@ -178,7 +182,7 @@ final class HistoryStore {
         func selectSQL(pinnedFlag: Int, withPaging: Bool) -> (String, [SQLValue]) {
             var all = conditions
             all.append("pinned=\(pinnedFlag)")
-            var sql = "SELECT \(Self.columns) FROM items WHERE \(all.joined(separator: " AND ")) ORDER BY created_at DESC"
+            var sql = "SELECT \(Self.columns) FROM items WHERE \(all.joined(separator: " AND ")) ORDER BY created_at DESC, id DESC"
             var b = binds
             if withPaging {
                 sql += " LIMIT ? OFFSET ?"
@@ -192,9 +196,11 @@ final class HistoryStore {
         var items: [ClipItem] = []
         var hasMore = false
         do {
-            let (pinnedSQL, pinnedBinds) = selectSQL(pinnedFlag: 1, withPaging: false)
-            try db.query(pinnedSQL, binds: pinnedBinds) { r in
-                pinned.append(Self.item(from: r))
+            if offset == 0 {
+                let (pinnedSQL, pinnedBinds) = selectSQL(pinnedFlag: 1, withPaging: false)
+                try db.query(pinnedSQL, binds: pinnedBinds) { r in
+                    pinned.append(Self.item(from: r))
+                }
             }
             let (itemSQL, itemBinds) = selectSQL(pinnedFlag: 0, withPaging: true)
             try db.query(itemSQL, binds: itemBinds) { r in
@@ -207,11 +213,12 @@ final class HistoryStore {
         return HistoryPage(pinned: pinned, items: items, hasMore: hasMore)
     }
 
-    private static func item(from r: RowReader) -> ClipItem {
-        ClipItem(
+    private nonisolated static func item(from r: RowReader) -> ClipItem {
+        let text = r.optionalText(2)
+        return ClipItem(
             id: Int64(r.int(0)),
             kind: ClipKind(rawValue: r.text(1) ?? "text") ?? .text,
-            textContent: r.optionalText(2),
+            textContent: text,
             mediaPath: r.optionalText(3),
             thumbPath: r.optionalText(4),
             sourceApp: r.optionalText(5),
@@ -222,7 +229,7 @@ final class HistoryStore {
             pinned: r.int(9) == 1,
             hitCount: r.int(10),
             createdAt: Date(timeIntervalSince1970: r.double(11)),
-            charCount: r.optionalText(2)?.count
+            charCount: text.flatMap { $0.utf8.count <= 4096 ? $0.count : nil }
         )
     }
 

@@ -30,19 +30,23 @@ final class PinWindowController {
     }
 
     @discardableResult
-    func pin(cgImage cg: CGImage, restoreFrame: CGRect? = nil, sourcePath: String? = nil) -> PinRequestResult {
+    func pin(cgImage cg: CGImage, restoreFrame: CGRect? = nil, sourcePath: String? = nil,
+             displayID: CGDirectDisplayID? = nil) -> PinRequestResult {
         let settings = appState?.settings ?? AppSettings()
         if restoreFrame == nil, pins.count >= settings.pinLimit {
             appState?.showToast("最多同时贴 \(settings.pinLimit) 张贴图")
             return .limitReached
         }
 
-        let scale = NSScreen.main?.backingScaleFactor ?? 2
+        // 截图结束后遮罩已关闭，main 可能已切回另一块屏幕。
+        let screen = displayID.flatMap { id in
+            NSScreen.screens.first { ScreenCapture.displayID(of: $0) == id }
+        } ?? NSScreen.main ?? NSScreen.screens[0]
+        let scale = screen.backingScaleFactor
         let pixelSize = CGSize(width: cg.width, height: cg.height)
         let natural = CGSize(width: pixelSize.width / scale, height: pixelSize.height / scale)
 
         // 初始尺寸：贴图自然大小，超屏则缩到可视区 80%
-        let screen = NSScreen.main ?? NSScreen.screens[0]
         let visible = screen.visibleFrame
         var size = restoreFrame?.size ?? natural
         let maxW = visible.width * 0.8

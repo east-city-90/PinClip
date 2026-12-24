@@ -19,6 +19,7 @@ final class OverlayController {
 
     private var windows: [OverlayWindow] = []
     private var states: [DisplayCaptureState] = []
+    private var activeState: DisplayCaptureState?
     private var keyMonitor: Any?
     private var finished = false
     private var cursorPushed = false
@@ -41,31 +42,20 @@ final class OverlayController {
 
         let settings = appState?.settings ?? AppSettings()
         let snaps = SnapWindows.list(excludingPID: ProcessInfo.processInfo.processIdentifier)
-        let cursorDisplay = ScreenCapture.displayUnderCursor()
         let primaryMaxY = NSScreen.screens.first?.frame.maxY ?? 0
-        let mouseTL = CGPoint(
-            x: NSEvent.mouseLocation.x,
-            y: primaryMaxY - NSEvent.mouseLocation.y
-        )
 
         // 冻结帧：先截屏再弹遮罩（否则会截到遮罩本身）
         for (screen, displayID) in ScreenCapture.screensWithIDs() {
             guard let image = try? await ScreenCapture.captureDisplay(displayID) else { continue }
             let state = DisplayCaptureState(
                 displayID: displayID,
-                screen: screen,
+                frame: screen.frame,
+                primaryMaxY: primaryMaxY,
                 bgImage: image,
-                scale: ScreenCapture.backingScale(of: displayID),
-                snapWindows: snaps,
-                isPrimaryInteraction: displayID == cursorDisplay
+                snapWindows: snaps
             )
             state.decorated = settings.captureDecoration
             state.showBadge = settings.showSizeBadge
-            // 初始吸附：光标所在窗口在弹出瞬间直接高亮（无需先移动鼠标）
-            if displayID == cursorDisplay,
-               let hit = snaps.first(where: { $0.rect.contains(mouseTL) }) {
-                state.hoverSnap = hit
-            }
             states.append(state)
         }
         guard !states.isEmpty else {
@@ -73,7 +63,23 @@ final class OverlayController {
             onResult?(nil)
             return
         }
+        let mouse = NSEvent.mouseLocation
+        activeState = stateUnderMouse(mouse) ?? states.first
+        if let state = activeState {
+            state.hoverSnap = state.snapWindow(at: state.localPoint(fromMouse: mouse))
+        }
         presentWindows()
+    }
+
+    private func stateUnderMouse(_ mouse: CGPoint) -> DisplayCaptureState? {
+        states.first { NSMouseInRect(mouse, $0.frame, false) }
+    }
+
+    /// 只有开始新选区时才移交操作权。仅移动鼠标不会丢掉已有标注。
+    func activate(_ state: DisplayCaptureState) {
+        guard activeState !== state else { return }
+        activeState?.resetInteraction()
+        activeState = state
     }
 
     /// 延时区域截图：倒计时 HUD（可取消），结束后进入常规选区流程
@@ -149,20 +155,17 @@ final class OverlayController {
             let r = min(maxW / size.width, maxH / size.height)
             size = CGSize(width: size.width * r, height: size.height * r)
         }
-        // 显示 scale 使 bgPointSize 恰等于窗口尺寸（view/window/export 三者 1:1 对齐）
-        let displayScale = max(CGFloat(image.width) / max(size.width, 1), 1)
         let frame = CGRect(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2,
                            width: size.width, height: size.height)
 
         let state = DisplayCaptureState(
             displayID: ScreenCapture.displayID(of: screen) ?? CGMainDisplayID(),
-            screen: screen,
+            frame: frame,
+            primaryMaxY: NSScreen.screens.first?.frame.maxY ?? screen.frame.maxY,
             bgImage: image,
-            scale: displayScale,
-            snapWindows: [],
-            isPrimaryInteraction: true,
-            frameOverride: frame
+            snapWindows: []
         )
+        activeState = state
         state.selection = CGRect(origin: .zero, size: state.bgPointSize)
         state.phase = .editing
         state.showBadge = appState?.settings.showSizeBadge ?? false
@@ -174,13 +177,9 @@ final class OverlayController {
         NSCursor.crosshair.push()
         cursorPushed = true
         for state in states {
-            let win = OverlayWindow(
-                contentRect: state.frameOverride ?? state.screen.frame,
-                styleMask: .borderless,
-                backing: .buffered,
-                defer: false,
-                screen: state.screen
-            )
+            // frame 已是整个桌面的全局坐标，避免指定 screen 后再次叠加副屏原点。
+            let win = OverlayWindow(contentRect: state.frame, styleMask: .borderless,
+                                    backing: .buffered, defer: false)
             win.level = .screenSaver
             win.isOpaque = false
             win.backgroundColor = .clear
@@ -188,8 +187,11 @@ final class OverlayController {
             win.ignoresMouseEvents = false
             win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             win.isReleasedWhenClosed = false
-            win.contentView = NSHostingView(rootView: CaptureOverlayView(state: state, controller: self))
-            if state.isPrimaryInteraction {
+            let host = NSHostingView(rootView: CaptureOverlayView(state: state, controller: self).ignoresSafeArea())
+            host.sizingOptions = []
+            win.contentView = host
+            win.setFrame(state.frame, display: false)
+            if state === activeState {
                 win.makeKeyAndOrderFront(nil)
             } else {
                 win.orderFrontRegardless()
@@ -220,26 +222,26 @@ final class OverlayController {
         guard !finished, !states.isEmpty else {
             timer.invalidate(); blindDragTimer = nil; return
         }
-        guard let state = states.first(where: { $0.isPrimaryInteraction }) ?? states.first,
-              state.phase == .picking else {
-            timer.invalidate(); blindDragTimer = nil; return
-        }
         let mouse = NSEvent.mouseLocation
-        guard let cursorScreen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) else { return }
-        let topLeft = ScreenGeometry.screenTopLeft(of: cursorScreen)
-        let point = CGPoint(x: mouse.x - topLeft.x, y: cursorScreen.frame.maxY - mouse.y)
-        let leftDown = (NSEvent.pressedMouseButtons & 1) != 0   // bit0 = 左键（macOS 为 Int 位掩码）
-
-        if leftDown {
-            if state.dragStart == nil {
-                state.beginDrag(at: point)   // 接管进行中的拖拽（初始吸附保留供微动采纳）
-            } else {
-                state.updateDrag(to: point, square: NSEvent.modifierFlags.contains(.shift))
+        let leftDown = (NSEvent.pressedMouseButtons & 1) != 0
+        let square = NSEvent.modifierFlags.contains(.shift)
+        // 拖过屏幕边界后，仍用起始屏的局部坐标。没有按下时不接管后续正常手势。
+        if let state = activeState, state.dragStart != nil {
+            let point = state.localPoint(fromMouse: mouse)
+            if leftDown {
+                state.updateDrag(to: point, square: square)
+                return
             }
-        } else {
-            state.endDrag(at: point)
-            timer.invalidate(); blindDragTimer = nil
+            state.endDrag(at: point, square: square)
+        } else if leftDown, activeState?.phase == .picking, let state = stateUnderMouse(mouse) {
+            activate(state)
+            let point = state.localPoint(fromMouse: mouse)
+            state.hoverSnap = state.snapWindow(at: point)
+            state.beginDrag(at: point)
+            return
         }
+        timer.invalidate()
+        blindDragTimer = nil
     }
 
     // MARK: 键盘（Esc 取消 / ⏎ 复制 / ⌘S 保存 / ⌘Z 撤销 / ⌘R 复用上次选区 / Esc 关闭文字草稿）
@@ -290,13 +292,11 @@ final class OverlayController {
     /// ⌘R：把上次导出的选区贴回当前屏（相交部分），直接进入编辑态
     private func reuseLastSelection() {
         guard let last = lastGlobalRect else { return }
-        let state = states.first(where: { $0.isPrimaryInteraction }) ?? states.first
-        guard let state, state.phase == .picking else { return }
-        let tl = ScreenGeometry.screenTopLeft(of: state.screen)
-        let local = CGRect(x: last.minX - tl.x, y: last.minY - tl.y,
-                           width: last.width, height: last.height)
-        let clipped = local.intersection(CGRect(origin: .zero, size: state.bgPointSize))
+        guard activeState?.phase == .picking, activeState?.dragStart == nil,
+              let state = stateUnderMouse(NSEvent.mouseLocation) else { return }
+        let clipped = state.clippedLocalRect(last)
         guard !clipped.isEmpty, clipped.width >= 12, clipped.height >= 12 else { return }
+        activate(state)
         state.selection = clipped
         state.phase = .editing
         state.tool = .none
@@ -311,7 +311,7 @@ final class OverlayController {
     func finalize(action: CaptureAction) {
         guard !finished else { return }
         // 取有选区的屏（多屏时以用户正在操作的那块为准）
-        guard let state = states.first(where: { $0.selection != nil }) else { return }
+        guard let state = activeState, state.selection != nil else { return }
         // 导出前提交未完成的文字草稿
         commitDraftIfAny(state)
         guard let image = state.exportImage(action: action) else { return }
@@ -345,12 +345,12 @@ final class OverlayController {
 
     /// 调试演示：自动框选（可指定覆盖某个全局矩形，如面板窗口），铺示例标注，保持遮罩打开
     func debugAutoSelectDemo(coveringRect: CGRect? = nil) {
-        guard !finished, let state = states.first(where: { $0.isPrimaryInteraction }) ?? states.first else { return }
+        guard !finished, let state = activeState else { return }
         let size = state.bgPointSize
         let sel: CGRect
         if let rect = coveringRect {
             // 全局左上坐标 → 该屏视图坐标（精确覆盖，无外扩：避免暗化周边泄露其他 App）
-            let tl = ScreenGeometry.screenTopLeft(of: state.screen)
+            let tl = state.topLeft
             sel = CGRect(
                 x: max(8, rect.minX - tl.x),
                 y: max(40, rect.minY - tl.y),
@@ -411,6 +411,7 @@ final class OverlayController {
         }
         windows.removeAll()
         states.removeAll()
+        activeState = nil
     }
 }
 

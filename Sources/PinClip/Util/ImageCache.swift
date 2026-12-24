@@ -16,7 +16,8 @@ enum ImageCache {
         c.totalCostLimit = 128 * 1024 * 1024
         return c
     }()
-    private static let queue = DispatchQueue(label: "pinclip.imagecache", qos: .userInitiated)
+    private static let thumbQueue = DispatchQueue(label: "pinclip.thumbs", qos: .userInitiated)
+    private static let detailQueue = DispatchQueue(label: "pinclip.details", qos: .userInitiated)
 
     static func cachedThumb(_ path: String) -> NSImage? {
         thumbs.object(forKey: path as NSString)
@@ -30,10 +31,10 @@ enum ImageCache {
     static func loadThumb(path: String) async -> NSImage? {
         if let cached = thumbs.object(forKey: path as NSString) { return cached }
         return await withCheckedContinuation { cont in
-            queue.async {
+            thumbQueue.async {
                 let img = downsampled(path: path, maxPixel: 64)
-                if let img { thumbs.setObject(img, forKey: path as NSString) }
-                DispatchQueue.main.async { cont.resume(returning: img) }
+                if let img { thumbs.setObject(img, forKey: path as NSString, cost: Int(img.size.width * img.size.height) * 4) }
+                cont.resume(returning: img)
             }
         }
     }
@@ -42,10 +43,10 @@ enum ImageCache {
     static func loadDetail(path: String, maxPixel: Int = 1600) async -> NSImage? {
         if let cached = details.object(forKey: path as NSString) { return cached }
         return await withCheckedContinuation { cont in
-            queue.async {
+            detailQueue.async {
                 let img = downsampled(path: path, maxPixel: maxPixel)
-                if let img { details.setObject(img, forKey: path as NSString) }
-                DispatchQueue.main.async { cont.resume(returning: img) }
+                if let img { details.setObject(img, forKey: path as NSString, cost: Int(img.size.width * img.size.height) * 4) }
+                cont.resume(returning: img)
             }
         }
     }

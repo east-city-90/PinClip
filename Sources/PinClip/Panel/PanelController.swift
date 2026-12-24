@@ -150,7 +150,7 @@ final class PanelController: NSObject, NSWindowDelegate, PanelActions {
         // 删除当前选中项时先选中相邻项：否则数据刷新后详情区会短暂/长期空白，
         // 用户还要再按一次方向键才能继续操作。
         if panelVM.selectedID == item.id {
-            let ordered = panelVM.orderedItems
+            let ordered = panelVM.list.ordered
             if let index = ordered.firstIndex(where: { $0.id == item.id }) {
                 let neighbor = ordered.indices.contains(index + 1)
                     ? ordered[index + 1]
